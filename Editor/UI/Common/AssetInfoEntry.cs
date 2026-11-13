@@ -5,7 +5,7 @@ using UnityEngine.UIElements;
 namespace Nox.Assets.Editor {
 	/// <summary>
 	/// One information row of the generic publisher: a label and a value the mod reads (and
-	/// optionally writes). World capacity, owner, release channel… are declared by the mod and
+	/// optionally writes). World capacity, owner, release channel... are declared by the mod and
 	/// rendered by <see cref="AssetPublisherInstance"/> without it knowing anything about them.
 	/// <para>
 	/// The row keeps the same layout and classes as <c>Name</c>/<c>Description</c>: fixed-width label
@@ -37,7 +37,7 @@ namespace Nox.Assets.Editor {
 		/// <summary>Current value as text (read-only rows and diagnostics).</summary>
 		public Func<string> Get { get; }
 
-		/// <summary>Hint appended after the field (<c>0 = unlimited</c>…).</summary>
+		/// <summary>Hint appended after the field (<c>0 = unlimited</c>...).</summary>
 		public string Hint { get; private set; }
 
 		public string Tooltip { get; }
@@ -58,7 +58,7 @@ namespace Nox.Assets.Editor {
 
 		private Action<string> SetText { get; set; }
 
-		/// <summary>Entry the user cannot change (owner, id, server…).</summary>
+		/// <summary>Entry the user cannot change (owner, id, server...).</summary>
 		public static AssetInfoEntry ReadOnly(string label, Func<string> get, string tooltip = null)
 			=> new(EntryKind.ReadOnly, label, get, tooltip);
 
@@ -70,7 +70,7 @@ namespace Nox.Assets.Editor {
 			};
 
 		/// <summary>
-		/// Unsigned entry (capacity, count…): by convention <c>0</c> means « unlimited », so the hint is
+		/// Unsigned entry (capacity, count...): by convention <c>0</c> means « unlimited », so the hint is
 		/// shown next to the field unless another one is given.
 		/// </summary>
 		public static AssetInfoEntry Unsigned(

@@ -23,10 +23,15 @@ namespace Nox.Assets.Editor {
 	public static class AssetPublisher {
 		public const string LogTag = "AssetsPublisher";
 
+		private static AssetPublishResult Fail(string message) {
+			Logger.LogError(message, tag: LogTag);
+			return AssetPublishResult.Failed(message);
+		}
+
 		/// <summary>Runs the whole publish. Never throws: a failure is reported in the result.</summary>
 		public static async UniTask<AssetPublishResult> Publish(AssetPublishRequest request, CancellationToken token = default) {
 			if (request == null)
-				return AssetPublishResult.Failed("No publish request.");
+				return Fail("No publish request.");
 
 			if (token == default)
 				token = request.Token;
@@ -38,24 +43,24 @@ namespace Nox.Assets.Editor {
 
 			// --- Local validation, before any request -------------------------------------------
 			if (string.IsNullOrEmpty(request.Server))
-				return AssetPublishResult.Failed("No server address available.");
+				return Fail("No server address available.");
 
 			if (!request.Endpoint.IsValid)
-				return AssetPublishResult.Failed("No asset endpoint resolved for this type.");
+				return Fail("No asset endpoint resolved for this type.");
 
 			if (string.IsNullOrEmpty(request.Asset))
-				return AssetPublishResult.Failed("No asset attached: attach one before publishing.");
+				return Fail("No asset attached: attach one before publishing.");
 
 			if (request.Builder == null)
-				return AssetPublishResult.Failed("No builder available for this asset type.");
+				return Fail("No builder available for this asset type.");
 
-			if (request.Version == 0)
-				return AssetPublishResult.Failed("Asset version cannot be 0.");
+			if (request.Release == 0)
+				return Fail("Asset release cannot be 0.");
 
 			var error = constraints?.Validate(request);
 
 			if (!string.IsNullOrEmpty(error))
-				return AssetPublishResult.Failed(error);
+				return Fail(error);
 
 			var platforms = constraints?.Platforms(request) ?? request.Platforms ?? Array.Empty<Platform>();
 
@@ -64,12 +69,12 @@ namespace Nox.Assets.Editor {
 
 			foreach (var platform in platforms)
 				if (!platform.IsSupported())
-					return AssetPublishResult.Failed($"{platform.GetPlatformName()} is not supported.");
+					return Fail($"{platform.GetPlatformName()} is not supported.");
 
 			var assets = Editor.Pipeline;
 
 			if (assets == null)
-				return AssetPublishResult.Failed("The asset pipeline is not available.");
+				return Fail("The asset pipeline is not available.");
 
 			string tempBuildPath = null;
 
@@ -80,26 +85,26 @@ namespace Nox.Assets.Editor {
 				var asset = await assets.Fetch(request.Server, request.Endpoint, request.Asset, false, token);
 
 				if (asset == null)
-					return AssetPublishResult.Failed($"Failed to read the asset {request.Asset}.");
+					return Fail($"Failed to read the asset {request.Asset}.");
 
 				error = constraints?.EnsureOwnership(request, asset);
 
 				if (!string.IsNullOrEmpty(error))
-					return AssetPublishResult.Failed(error);
+					return Fail(error);
 
 				var assetRef = asset.Id > 0 ? asset.Id.ToString() : request.Asset;
 
 				// --- Version policy: a release is named after the version it publishes ----------
 				Report(0.1f, "Checking existing releases...");
 
-				var version = request.Version;
+				var version = request.Release;
+
 				var release = await FetchRelease(assets, request, assetRef, version, token);
 
 				var autoVersion = request.AutoVersion ?? Config.Load().Get("sdk.auto_version", true);
-				var strict      = request.StrictVersion ?? Config.Load().Get("sdk.strict_version", true);
+				var strict = request.StrictVersion ?? Config.Load().Get("sdk.strict_version", true);
 
 				if (release != null && autoVersion) {
-					// Auto-increment has priority: publish under the next free version instead.
 					var previous = version;
 
 					while (release != null) {
@@ -110,12 +115,11 @@ namespace Nox.Assets.Editor {
 					request.OnVersionResolved?.Invoke(version);
 					constraints?.OnVersionResolved(request, version);
 
-					Logger.Log($"Asset version {previous} already exists. Auto-incremented to version {version}", tag: LogTag);
-				}
-				else if (release != null && strict) {
+					Logger.Log($"Asset release {previous} already exists. Auto-incremented to release {version}", tag: LogTag);
+				} else if (release != null && strict) {
 					// Strict mode without auto-increment: block the upload.
-					return AssetPublishResult.Failed(
-						$"Asset version {version} already exists.\n\nPlease increment the version number, enable "
+					return Fail(
+						$"Asset release {version} already exists.\n\nPlease increment the release number, enable "
 						+ "'Auto increment version', or disable 'Strict version checking' to overwrite."
 					);
 				}
@@ -126,7 +130,7 @@ namespace Nox.Assets.Editor {
 				error = constraints?.Prepare(request, version);
 
 				if (!string.IsNullOrEmpty(error))
-					return AssetPublishResult.Failed(error);
+					return Fail(error);
 
 				Report(0.2f, $"Building for {platforms.Length} platform(s)...");
 
@@ -144,43 +148,51 @@ namespace Nox.Assets.Editor {
 				var build = await request.Builder.Build(context);
 
 				if (build == null || !build.Success)
-					return AssetPublishResult.Failed($"Build failed: {build?.Message ?? "no result"}");
+					return Fail($"Build failed: {build?.Message ?? "no result"}");
 
 				if (build.Outputs.Count != platforms.Length)
-					return AssetPublishResult.Failed($"Expected {platforms.Length} bundle(s), got {build.Outputs.Count}.");
+					return Fail($"Expected {platforms.Length} bundle(s), got {build.Outputs.Count}.");
 
 				foreach (var (platform, file) in build.Outputs)
 					if (!File.Exists(file))
-						return AssetPublishResult.Failed($"Built file not found for {platform.GetPlatformName()}: {file}");
+						return Fail($"Built file not found for {platform.GetPlatformName()}: {file}");
 
 				// --- Release ------------------------------------------------------------------
 				Report(0.75f, "Preparing the release...");
 
-				if (release == null)
-					release = await assets.CreateRelease(
-						request.Server,
-						request.Endpoint,
-						assetRef,
-						new AssetReleaseRequest {
-							Name      = version.ToString(),
-							Channel   = request.Channel,
-							Changelog = string.IsNullOrWhiteSpace(request.ReleaseNote)
-								? null
-								: request.ReleaseNote.ToTranslated()
-						},
-						token
-					);
+				if (release == null) {
+					var body = new AssetReleaseRequest {
+						// The name is the slug the files are addressed with: the one the author typed, else the version.
+						Name = string.IsNullOrWhiteSpace(request.ReleaseName)
+							? version.ToString()
+							: request.ReleaseName.Trim(),
+						Channel = request.Channel,
+						Changelog = string.IsNullOrWhiteSpace(request.ReleaseNote)
+							? null
+							: request.ReleaseNote.ToTranslated()
+					};
+
+					// Empty title: nothing is sent, the release simply carries no title of its own.
+					if (!string.IsNullOrWhiteSpace(request.ReleaseTitle))
+						body.Title = request.ReleaseTitle.ToTranslated();
+
+					// A numeric id typed by the author wins: the node assigns the next free one otherwise.
+					if (request.ReleaseId > 0)
+						body.Id = request.ReleaseId;
+
+					release = await assets.CreateRelease(request.Server, request.Endpoint, assetRef, body, token);
+				}
 
 				if (release == null)
-					return AssetPublishResult.Failed($"Failed to create release {version}.");
+					return Fail($"Failed to create release {version}.");
 
 				// The instance declares, per asset type, the attributes every file must carry
 				// (`required`) and the combinations that must stay unique within a release (`unique`).
 				// They are read after the build so the checks run before the first slot is reserved.
 				Report(0.77f, "Checking the upload rules...");
 
-				var rules         = await AssetRules.Fetch(request.Server, request.Endpoint, token);
-				var existingFiles = await assets.FetchFiles(request.Server, request.Endpoint, assetRef, release.Name, token);
+				var rules = await AssetRules.Fetch(request.Server, request.Endpoint, token);
+				var existingFiles = await assets.FetchFiles(request.Server, request.Endpoint, assetRef, release.Id, token);
 
 				if (existingFiles == null)
 					Logger.LogWarning("Could not read the release files; an existing variant may not be replaced.", tag: LogTag);
@@ -192,11 +204,11 @@ namespace Nox.Assets.Editor {
 					var platform = platforms[i];
 
 					if (!build.Outputs.TryGetValue(platform, out var bundlePath))
-						return AssetPublishResult.Failed($"No bundle was built for {platform.GetPlatformName()}.");
+						return Fail($"No bundle was built for {platform.GetPlatformName()}.");
 
 					// One slice of the progress per platform.
 					var from = 0.78f + ((0.95f - 0.78f) * i / platforms.Length);
-					var to   = 0.78f + ((0.95f - 0.78f) * (i + 1) / platforms.Length);
+					var to = 0.78f + ((0.95f - 0.78f) * (i + 1) / platforms.Length);
 
 					var variantError = await AssetUploader.PublishVariant(
 						assets,
@@ -213,20 +225,21 @@ namespace Nox.Assets.Editor {
 					);
 
 					if (variantError != null)
-						return AssetPublishResult.Failed(variantError);
+						return Fail(variantError);
 
 					published.Add(platform.GetPlatformName());
 				}
 
 				Report(1f, "Published.");
 
-				var result = AssetPublishResult.Published(version, release, published);
+				var result = AssetPublishResult.Published(release, published);
 
 				request.OnPublished?.Invoke(result);
 				constraints?.OnPublished(request, result);
 
 				return result;
 			} catch (OperationCanceledException) {
+				Logger.LogWarning("The publish was cancelled.", tag: LogTag);
 				return AssetPublishResult.Failed("The publish was cancelled.");
 			} catch (Exception ex) {
 				Logger.LogError(new Exception("Failed to publish the asset", ex), tag: LogTag);
@@ -238,20 +251,27 @@ namespace Nox.Assets.Editor {
 			}
 		}
 
-		/// <summary>Release of <paramref name="version"/>, or <c>null</c> when it does not exist yet.</summary>
+		/// <summary>Release <paramref name="release"/> of the asset, or <c>null</c> when it does not exist yet.</summary>
 		public static async UniTask<IAssetRelease> FetchRelease(
 			IAssetsAPI assets,
 			AssetPublishRequest request,
 			string assetRef,
-			ushort version,
+			uint release,
 			CancellationToken token = default
-		) => await assets.FetchRelease(request.Server, request.Endpoint, assetRef, version.ToString(), false, token);
+		) => await assets.FetchRelease(
+			request.Server,
+			request.Endpoint,
+			assetRef,
+			release,
+			false,
+			token
+		);
 
 		/// <summary>
-		/// Latest version published for the asset (release names are versions), or <c>0</c> when none
-		/// could be read. Used by the inspectors to pre-fill the next version.
+		/// Latest release published for the asset (release names are releases), or <c>0</c> when none
+		/// could be read. Used by the inspectors to pre-fill the next release.
 		/// </summary>
-		public static async UniTask<ushort> DetectLatestVersion(
+		public static async UniTask<uint> DetectLatestVersion(
 			string server,
 			AssetEndpoint endpoint,
 			string assetRef,
@@ -270,8 +290,8 @@ namespace Nox.Assets.Editor {
 
 			var name = release.Name?.TrimStart('v', 'V');
 
-			if (!ushort.TryParse(name, out var version)) {
-				Logger.LogWarning($"Could not read a version out of release '{release.Name}'.", tag: LogTag);
+			if (!uint.TryParse(name, out var version)) {
+				Logger.LogWarning($"Could not read a release out of '{release.Name}'.", tag: LogTag);
 				return 0;
 			}
 

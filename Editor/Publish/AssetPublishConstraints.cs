@@ -7,7 +7,7 @@ namespace Nox.Assets.Editor {
 	/// <summary>
 	/// The rules a mod adds on top of the generic publish pipeline. Every member has a neutral
 	/// default, so an asset type only overrides what it actually needs (an avatar version that
-	/// cannot be 0, world capacity attributes, prop variants to replace…).
+	/// cannot be 0, world capacity attributes, prop variants to replace...).
 	/// <para>
 	/// The rules the <b>instance</b> declares (<c>GET /api/configs</c> → <c>rules.required</c> and
 	/// <c>rules.unique</c>) are always enforced by the publisher; this class adds the client-side
@@ -32,14 +32,14 @@ namespace Nox.Assets.Editor {
 
 		/// <summary>
 		/// Attributes added to every slot on top of <c>platform</c> and <c>engine</c> (a world may
-		/// declare its capacity, a mod its dependencies…).
+		/// declare its capacity, a mod its dependencies...).
 		/// </summary>
 		public virtual IAssetAttribute[] Attributes(AssetPublishRequest request, Platform platform)
 			=> Array.Empty<IAssetAttribute>();
 
 		/// <summary>
 		/// Files of the release that must be removed before the new slot is reserved: the instance's
-		/// <c>unique</c> groups by default. Override to replace more variants (older engine builds…).
+		/// <c>unique</c> groups by default. Override to replace more variants (older engine builds...).
 		/// </summary>
 		public virtual IAssetFile[] Conflicts(
 			AssetPublishRequest request,
@@ -48,14 +48,14 @@ namespace Nox.Assets.Editor {
 			IAssetAttribute[] attributes
 		) => existing.UniqueConflicts(rules, attributes);
 
-		/// <summary>Called when the published version differs from the requested one.</summary>
-		public virtual void OnVersionResolved(AssetPublishRequest request, ushort version) { }
+		/// <summary>Called when the published release differs from the requested one.</summary>
+		public virtual void OnVersionResolved(AssetPublishRequest request, uint release) { }
 
 		/// <summary>
-		/// Called once the version is resolved and before the build: write it back to the descriptor,
-		/// save the scene the build reads… Return the error to abort, or <c>null</c>.
+		/// Called once the release is resolved and before the build: write it back to the descriptor,
+		/// save the scene the build reads... Return the error to abort, or <c>null</c>.
 		/// </summary>
-		public virtual string Prepare(AssetPublishRequest request, ushort version)
+		public virtual string Prepare(AssetPublishRequest request, uint release)
 			=> null;
 
 		/// <summary>Called once the release and its variants are published.</summary>
@@ -77,17 +77,17 @@ namespace Nox.Assets.Editor {
 		/// <summary>Ownership check; return the error, or <c>null</c>.</summary>
 		public Func<AssetPublishRequest, IAsset, string> OwnershipFunc { get; set; }
 
-		/// <summary>Extra attributes declared with every slot (capacity, variant…).</summary>
+		/// <summary>Extra attributes declared with every slot (capacity, variant...).</summary>
 		public Func<AssetPublishRequest, Platform, IAssetAttribute[]> AttributesFunc { get; set; }
 
 		/// <summary>Variants to remove before reserving the slot.</summary>
 		public Func<AssetPublishRequest, IAssetFile[], IAssetUploadRules, IAssetAttribute[], IAssetFile[]> ConflictsFunc { get; set; }
 
-		/// <summary>Called when the auto-increment changed the version.</summary>
-		public Action<AssetPublishRequest, ushort> VersionResolvedAction { get; set; }
+		/// <summary>Called when the auto-increment changed the release.</summary>
+		public Action<AssetPublishRequest, uint> VersionResolvedAction { get; set; }
 
-		/// <summary>Called before the build (write the version, save the scene…); return an error to abort.</summary>
-		public Func<AssetPublishRequest, ushort, string> PrepareFunc { get; set; }
+		/// <summary>Called before the build (write the release, save the scene...); return an error to abort.</summary>
+		public Func<AssetPublishRequest, uint, string> PrepareFunc { get; set; }
 
 		/// <summary>Called once the release and its variants are published.</summary>
 		public Action<AssetPublishRequest, AssetPublishResult> PublishedAction { get; set; }
@@ -113,11 +113,11 @@ namespace Nox.Assets.Editor {
 			? ConflictsFunc(request, existing, rules, attributes)
 			: base.Conflicts(request, existing, rules, attributes);
 
-		public override void OnVersionResolved(AssetPublishRequest request, ushort version)
-			=> VersionResolvedAction?.Invoke(request, version);
+		public override void OnVersionResolved(AssetPublishRequest request, uint release)
+			=> VersionResolvedAction?.Invoke(request, release);
 
-		public override string Prepare(AssetPublishRequest request, ushort version)
-			=> PrepareFunc?.Invoke(request, version);
+		public override string Prepare(AssetPublishRequest request, uint release)
+			=> PrepareFunc?.Invoke(request, release);
 
 		public override void OnPublished(AssetPublishRequest request, AssetPublishResult result)
 			=> PublishedAction?.Invoke(request, result);

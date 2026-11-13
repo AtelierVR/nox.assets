@@ -4,9 +4,10 @@
     "references": [
         "Nox.CCK",
         "UniTask",
-        "Nox.Assets", "Nox.Assets.CCK",
+        "Nox.Assets", "Nox.CCK.Assets",
         "Nox.Network",
-        "Nox.CCK.Network"
+        "Nox.CCK.Network",
+        "Nox.Servers"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

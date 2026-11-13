@@ -35,7 +35,7 @@ namespace Nox.Assets.Editor {
 		/// <summary>Engine the bundles are built for.</summary>
 		public Engine Engine { get; }
 
-		/// <summary>Mod-specific state (descriptor, scene, targets…), opaque to the publisher.</summary>
+		/// <summary>Mod-specific state (descriptor, scene, targets...), opaque to the publisher.</summary>
 		public object State { get; }
 
 		/// <summary>Cancellation of the whole publish operation.</summary>

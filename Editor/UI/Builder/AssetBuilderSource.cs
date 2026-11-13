@@ -14,7 +14,7 @@ namespace Nox.Assets.Editor {
 	/// </para>
 	/// </summary>
 	public abstract class AssetBuilderSource {
-		/// <summary>Identifier used for the persisted UI state (<c>avatar</c>, <c>world</c>…).</summary>
+		/// <summary>Identifier used for the persisted UI state (<c>avatar</c>, <c>world</c>...).</summary>
 		public abstract string Panel { get; }
 
 		/// <summary>Human name used in the titles.</summary>
@@ -53,7 +53,7 @@ namespace Nox.Assets.Editor {
 		public abstract Func<AssetBuildContext, UniTask<AssetBuildResult>> Build { get; }
 
 		/// <summary>
-		/// Runs before the build (save the scene the pipeline reads…). Returns the error to show, or
+		/// Runs before the build (save the scene the pipeline reads...). Returns the error to show, or
 		/// <c>null</c>.
 		/// </summary>
 		public virtual Func<string> Prepare

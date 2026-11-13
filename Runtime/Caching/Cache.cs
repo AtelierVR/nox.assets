@@ -20,15 +20,15 @@ namespace Nox.Assets.Runtime.Caching {
 	public abstract class Cache : ICaching {
 		public const string LogTag = CacheManager.LogTag;
 
-		private readonly CacheManager            _cache;
-		private readonly CancellationToken       _externalToken;
-		private          CancellationTokenSource _cts;
-		private          float                   _progress;
+		private readonly CacheManager _cache;
+		private readonly CancellationToken _externalToken;
+		private CancellationTokenSource _cts;
+		private float _progress;
 
 		protected Cache(CacheManager cache, CancellationToken token = default) {
-			_cache         = cache;
+			_cache = cache;
 			_externalToken = token;
-			_progress      = 0f;
+			_progress = 0f;
 		}
 
 		/// <summary>URL of the file, or <c>null</c> while it is not known yet.</summary>
@@ -152,7 +152,7 @@ namespace Nox.Assets.Runtime.Caching {
 	public sealed class CacheUrl : Cache {
 		public CacheUrl(CacheManager cache, string url, string hash = null, CancellationToken token = default)
 			: base(cache, token) {
-			Url  = url;
+			Url = url;
 			Hash = hash;
 		}
 
@@ -171,7 +171,7 @@ namespace Nox.Assets.Runtime.Caching {
 	public sealed class CacheAsset : Cache {
 		public CacheAsset(CacheManager cache, IAssetFile file, CancellationToken token = default)
 			: base(cache, token) {
-			Url  = file?.Url;
+			Url = file?.Url;
 			Hash = file?.CacheKey();
 		}
 
@@ -201,9 +201,9 @@ namespace Nox.Assets.Runtime.Caching {
 		public CacheIdentifier(CacheManager cache, Identifier identifier, IAssetFile bundle, CancellationToken token = default)
 			: base(cache, token) {
 			_identifier = identifier;
-			_bundle     = bundle;
-			Url         = bundle?.Url;
-			Hash        = bundle?.CacheKey();
+			_bundle = bundle;
+			Url = bundle?.Url;
+			Hash = bundle?.CacheKey();
 		}
 
 		public override string Url { get; }
@@ -217,16 +217,16 @@ namespace Nox.Assets.Runtime.Caching {
 				result = await DownloadOnce(token);
 
 				if (result.Success
-				    || !result.IsAnalysisPending
-				    || _bundle == null
-				    || !_identifier.IsValid()
-				    || token.IsCancellationRequested)
+					|| !result.IsAnalysisPending
+					|| _bundle == null
+					|| !_identifier.IsValid()
+					|| token.IsCancellationRequested)
 					return result;
 
 				Logger.LogDebug(
 					$"The bundle at {Url} is still being analyzed"
 					+ (string.IsNullOrEmpty(result.Error) ? string.Empty : $" ({result.Error})")
-					+ $", refetching its status (attempt {attempt}/{MaxAnalysisRetries})…",
+					+ $", refetching its status (attempt {attempt}/{MaxAnalysisRetries})...",
 					tag: LogTag
 				);
 
@@ -241,36 +241,76 @@ namespace Nox.Assets.Runtime.Caching {
 		/// <returns><c>true</c> when the download can be retried, <c>false</c> when it cannot.</returns>
 		private async UniTask<bool> WaitForAnalysis(CancellationToken token) {
 			var deadline = DateTime.UtcNow + AnalysisTimeout;
+			var events = Main.Instance.EventsAPI;
+			var kind = events == null ? null : await ResolveKind(token);
+			var watch = !string.IsNullOrEmpty(kind) && _bundle != null;
 
-			while (!token.IsCancellationRequested) {
+			if (watch)
+				events.Watch(kind);
+
+			try {
 				var snapshot = await Main.Instance.FetchStatus(_identifier, _bundle, token);
-				var state    = snapshot?.Status?.Status ?? AssetState.Unknown;
 
-				if (snapshot?.IsCompleted == true)
-					return true;
+				while (!token.IsCancellationRequested) {
+					var state = snapshot?.Status?.Status ?? AssetState.Unknown;
 
-				if (snapshot == null || state is AssetState.Awaiting or AssetState.Failed) {
-					Logger.LogWarning($"Cannot wait for the analysis of {Url}: the file is '{state}'.", tag: LogTag);
-					return false;
+					if (snapshot?.IsCompleted == true)
+						return true;
+
+					if (snapshot == null || state is AssetState.Awaiting or AssetState.Failed) {
+						Logger.LogWarning($"Cannot wait for the analysis of {Url}: the file is '{state}'.", tag: LogTag);
+						return false;
+					}
+
+					if (DateTime.UtcNow >= deadline) {
+						Logger.LogWarning($"The analysis of {Url} did not complete within {AnalysisTimeout.TotalMinutes:0} minutes.", tag: LogTag);
+						return false;
+					}
+
+					var delay = snapshot.RefetchAt == default
+						? 2d
+						: (snapshot.RefetchAt.ToUniversalTime() - DateTime.UtcNow).TotalSeconds;
+
+					var wait = TimeSpan.FromSeconds(Math.Clamp(delay, 0.2d, 30d));
+
+					var pushed = watch
+						? await events.WaitFile(kind, _bundle.Id, _bundle.Name, wait, token)
+						: null;
+
+					if (pushed?.Status != null) {
+						snapshot = new AssetStatusSnapshot(pushed.Status, pushed.RefetchAt);
+						continue;
+					}
+
+					if (!watch)
+						await UniTask.Delay(wait, ignoreTimeScale: true, cancellationToken: token);
+
+					snapshot = await Main.Instance.FetchStatus(_identifier, _bundle, token);
 				}
-
-				if (DateTime.UtcNow >= deadline) {
-					Logger.LogWarning($"The analysis of {Url} did not complete within {AnalysisTimeout.TotalMinutes:0} minutes.", tag: LogTag);
-					return false;
-				}
-
-				var delay = snapshot.RefetchAt == default
-					? 2d
-					: (snapshot.RefetchAt.ToUniversalTime() - DateTime.UtcNow).TotalSeconds;
-
-				await UniTask.Delay(
-					TimeSpan.FromSeconds(Math.Clamp(delay, 0.2d, 30d)),
-					ignoreTimeScale: true,
-					cancellationToken: token
-				);
+			} finally {
+				if (watch)
+					events.Unwatch(kind);
 			}
 
 			return false;
 		}
+
+		/// <summary>Asset kind (<c>avatar</c>, <c>world</c>…) of the identifier, or <c>null</c>.</summary>
+		private async UniTask<string> ResolveKind(CancellationToken token) {
+			if (_resolved)
+				return _kind;
+
+			_resolved = true;
+
+			if (!_identifier.IsValid())
+				return _kind = null;
+
+			var endpoint = await Main.Instance.ResolveEndpoint(_identifier.Type, _identifier.Server, token);
+
+			return _kind = endpoint.IsValid ? endpoint.Type : null;
+		}
+
+		private string _kind;
+		private bool _resolved;
 	}
 }

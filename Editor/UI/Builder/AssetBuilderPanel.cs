@@ -53,37 +53,48 @@ namespace Nox.Assets.Editor {
 	public class AssetBuilderInstance : IInstance {
 		private const string LogTag = "AssetsBuilderUI";
 
-		private readonly IPanel              _panel;
-		private readonly IWindow             _window;
-		private readonly AssetBuilderSource  _source;
+		private readonly IPanel _panel;
+		private readonly IWindow _window;
+		private readonly AssetBuilderSource _source;
 
 		private VisualElement _root;
-		private ObjectField   _selection;
+		private ObjectField _selection;
 		private VisualElement _notifications;
 		private VisualElement _noSelection;
 		private VisualElement _allGood;
-		private int           _notificationCount;
-		private TextField     _output;
+		private int _notificationCount;
+		private TextField _output;
 		private PlatformPopupField _platforms;
-		private Button        _build;
+		private Button _build;
 
 		private VisualElement _buildingContainer;
-		private Label         _buildingStatus;
-		private ProgressBar   _buildingProgress;
+		private Label _buildingStatus;
+		private ProgressBar _buildingProgress;
 
 		private VisualElement _resultContainer;
-		private Label         _resultSuccess;
-		private Label         _resultFailed;
-		private Label         _resultDetails;
+		private Label _resultSuccess;
+		private Label _resultFailed;
+		private Label _resultDetails;
 
 		private bool _building;
 
 		public AssetBuilderInstance(IPanel panel, IWindow window, AssetBuilderSource source) {
-			_panel  = panel;
+			_panel = panel;
 			_window = window;
 			_source = source;
 
 			AssetNotificationHelper.OnNotificationsChanged.AddListener(OnNotificationsChanged);
+			EditorApplication.projectChanged += OnProjectChanged;
+		}
+
+		/// <summary>
+		/// Texts are resolved by the elements, but from the language pack loaded when they were built: a
+		/// reimported pack (a typo fixed in a <c>lang.asset</c>) only shows up once they are rebuilt — which is
+		/// what <see cref="AssetLocalization.Refresh"/> does here.
+		/// </summary>
+		private void OnProjectChanged() {
+			AssetLocalization.Refresh(_root);
+			OnNotificationsChanged(AssetNotificationHelper.Notifications.ToArray());
 		}
 
 		// --- IInstance ---------------------------------------------------------------------
@@ -102,6 +113,7 @@ namespace Nox.Assets.Editor {
 
 		public void OnDestroy() {
 			AssetNotificationHelper.OnNotificationsChanged.RemoveListener(OnNotificationsChanged);
+			EditorApplication.projectChanged -= OnProjectChanged;
 			LanguageManager.OnLanguageChanged.RemoveListener(OnLanguageChanged);
 
 			if (_panel is AssetBuilderPanel provider)
@@ -124,7 +136,7 @@ namespace Nox.Assets.Editor {
 			header.AddToClassList("border-b");
 
 			_selection = new ObjectField(_source.Label) {
-				objectType        = _source.DescriptorType,
+				objectType = _source.DescriptorType,
 				allowSceneObjects = true
 			};
 			_selection.AddToClassList("large");
@@ -233,32 +245,52 @@ namespace Nox.Assets.Editor {
 			_root.Add(footer);
 
 			// --- Progress / result ----------------------------------------------------------
-			_buildingContainer = new VisualElement { style = { display = DisplayStyle.None } };
-			_buildingContainer.AddToClassList("p-8");
+			_buildingContainer = AssetPanelOverlay.Build(out var buildingSheet);
+
+			var buildingTitle = AssetLocalization.Label("assets.builder.building");
+			buildingTitle.AddToClassList("text-lg");
+			buildingTitle.AddToClassList("text-center");
+			buildingSheet.Add(AssetPanelOverlay.Heading(buildingTitle));
 
 			_buildingStatus = AssetLocalization.Label("assets.builder.preparing");
+			_buildingStatus.AddToClassList("margin-x");
+			_buildingStatus.AddToClassList("my-16");
+
 			_buildingProgress = new ProgressBar { value = 0 };
 			_buildingProgress.AddToClassList("large");
+			_buildingProgress.AddToClassList("margin");
 
-			_buildingContainer.Add(_buildingStatus);
-			_buildingContainer.Add(_buildingProgress);
+			buildingSheet.Add(_buildingStatus);
+			buildingSheet.Add(_buildingProgress);
 			_root.Add(_buildingContainer);
 
-			_resultContainer = new VisualElement { style = { display = DisplayStyle.None } };
-			_resultContainer.AddToClassList("p-8");
+			_resultContainer = AssetPanelOverlay.Build(out var resultSheet);
 
 			_resultSuccess = AssetLocalization.Label("assets.builder.built");
 			_resultSuccess.style.display = DisplayStyle.None;
 			_resultSuccess.AddToClassList("text-lg");
+			_resultSuccess.AddToClassList("text-center");
+			_resultSuccess.AddToClassList("text-success");
+
 			_resultFailed = AssetLocalization.Label("assets.builder.failed");
 			_resultFailed.style.display = DisplayStyle.None;
 			_resultFailed.AddToClassList("text-lg");
+			_resultFailed.AddToClassList("text-center");
+			_resultFailed.AddToClassList("text-danger");
 
-			_resultDetails = new Label { style = { whiteSpace = WhiteSpace.Normal, marginTop = 8 } };
+			var resultHeading = AssetPanelOverlay.Heading(_resultSuccess);
+			resultHeading.Add(_resultFailed);
+			resultSheet.Add(resultHeading);
 
-			_resultContainer.Add(_resultSuccess);
-			_resultContainer.Add(_resultFailed);
-			_resultContainer.Add(_resultDetails);
+			_resultDetails = new Label { style = { whiteSpace = WhiteSpace.Normal } };
+			_resultDetails.AddToClassList("margin-x");
+			_resultDetails.AddToClassList("my-16");
+			resultSheet.Add(_resultDetails);
+
+			var dismiss = AssetLocalization.Button(() => _resultContainer.style.display = DisplayStyle.None, "assets.common.ok");
+			dismiss.AddToClassList("large");
+			resultSheet.Add(dismiss);
+
 			_root.Add(_resultContainer);
 
 			OnNotificationsChanged(AssetNotificationHelper.Notifications.ToArray());
@@ -282,6 +314,11 @@ namespace Nox.Assets.Editor {
 			if (_noSelection != null)
 				_noSelection.style.display = selection == null ? DisplayStyle.Flex : DisplayStyle.None;
 
+			// Notifications describe a selected asset: with none, the empty state is all there is to say
+			// (the entries are kept, so they show up as soon as an asset is picked).
+			if (_notifications != null)
+				_notifications.style.display = selection == null ? DisplayStyle.None : DisplayStyle.Flex;
+
 			// « All good » only makes sense with a selection: otherwise the empty state is shown.
 			if (_allGood != null)
 				_allGood.style.display = selection != null && _notificationCount == 0
@@ -302,37 +339,21 @@ namespace Nox.Assets.Editor {
 
 			_notifications.Clear();
 
-			var prefab = Resources.Load<VisualTreeAsset>("nox.cck.notification");
-
-			foreach (var notification in notifications) {
+			foreach (var notification in AssetNotificationHelper.Sorted(_source.Panel, notifications)) {
 				if (notification?.Content is not { Length: > 0 })
 					continue;
 
-				var element = prefab != null ? prefab.CloneTree() : new VisualElement();
-				element.AddToClassList("notification-" + notification.Type.ToString().ToLowerInvariant());
+				// One element per message: it builds its own icon, message and buttons, and grows with
+				// the text (see Nox.CCK.Editor.NotificationElement).
+				var element = new LocalizedNotificationElement {
+					Kind = notification.Type.ToNotificationKind(),
+					LangKey = notification.Content[0],
+					LangArgs = notification.Content[1..]
+				};
+				element.AddToClassList("mb-8");
 
-				var content = element.Q<VisualElement>("content") ?? element;
-
-				content.Clear();
-				content.Add(new Label(LanguageManager.Get(notification.Content[0], notification.Content[1..])) {
-					style = {
-						flexWrap        = Wrap.Wrap,
-						whiteSpace      = WhiteSpace.Normal,
-						unityTextAlign  = TextAnchor.MiddleLeft,
-						flexGrow        = 1
-					}
-				});
-
-				var actions = element.Q<VisualElement>("actions");
-
-				if (actions != null) {
-					actions.Clear();
-
-					foreach (var action in notification.Actions)
-						actions.Add(new Button(() => action.Action.Invoke()) {
-							text = LanguageManager.Get(action.Content[0], action.Content[1..])
-						});
-				}
+				foreach (var action in notification.Actions)
+					element.AddAction(action.Content[0], () => action.Action.Invoke(), action.Content[1..]);
 
 				_notifications.Add(element);
 			}
@@ -384,10 +405,10 @@ namespace Nox.Assets.Editor {
 
 			_building = true;
 			_build.SetEnabled(false);
-			_resultContainer.style.display   = DisplayStyle.None;
+			_resultContainer.style.display = DisplayStyle.None;
 			_buildingContainer.style.display = DisplayStyle.Flex;
-			_buildingProgress.value          = 0;
-			_buildingStatus.text             = "Building...";
+			_buildingProgress.value = 0;
+			_buildingStatus.text = "Building...";
 
 			try {
 				var context = new AssetBuildContext(
@@ -397,7 +418,7 @@ namespace Nox.Assets.Editor {
 					_source.Selection,
 					(progress, message) => {
 						_buildingProgress.value = Mathf.Clamp01(progress) * 100f;
-						_buildingStatus.text    = message;
+						_buildingStatus.text = message;
 					}
 				);
 
@@ -406,7 +427,11 @@ namespace Nox.Assets.Editor {
 				_buildingContainer.style.display = DisplayStyle.None;
 
 				if (result == null || !result.Success) {
-					ShowResult(false, result?.Message ?? "The build returned no result.");
+					var message = result?.Message
+						?? "The build returned no result.";
+
+					Logger.LogError($"Build failed: {message}", tag: LogTag);
+					ShowResult(false, message);
 					return;
 				}
 
@@ -424,10 +449,10 @@ namespace Nox.Assets.Editor {
 
 		private void ShowResult(bool success, string details) {
 			_buildingContainer.style.display = DisplayStyle.None;
-			_resultContainer.style.display   = DisplayStyle.Flex;
-			_resultSuccess.style.display     = success ? DisplayStyle.Flex : DisplayStyle.None;
-			_resultFailed.style.display      = success ? DisplayStyle.None : DisplayStyle.Flex;
-			_resultDetails.text              = details;
+			_resultContainer.style.display = DisplayStyle.Flex;
+			_resultSuccess.style.display = success ? DisplayStyle.Flex : DisplayStyle.None;
+			_resultFailed.style.display = success ? DisplayStyle.None : DisplayStyle.Flex;
+			_resultDetails.text = details;
 		}
 	}
 }

@@ -1,4 +1,3 @@
-using Nox.CCK.Language;
 using Nox.CCK.Mods.Cores;
 using Nox.CCK.Mods.Initializers;
 using Nox.Network.Assets;
@@ -15,7 +14,6 @@ namespace Nox.Assets.Editor {
 		public const string LogTag = "AssetsEditor";
 
 		private IEditorModCoreAPI _core;
-		private LanguagePack     _lang;
 
 		public static Editor Instance { get; private set; }
 
@@ -39,20 +37,17 @@ namespace Nox.Assets.Editor {
 			_core    = api;
 			Instance = this;
 
-			// Labels of the publisher/builder panels: « Assets/lang.asset ».
-			_lang = api.AssetAPI.GetAsset<LanguagePack>("lang.asset");
+			// The labels of the panels (Assets/lang.asset) are registered by the runtime entry point
+			// (Main.OnInitializeMain), so they are available in Play mode too.
 
-			if (_lang != null)
-				LanguageManager.AddPack(_lang);
+			// Session state of every asset panel (info when logged in, warning when not).
+			AssetLoginNotifications.Initialize(api);
 
 			Logger.LogDebug("Asset editor helpers ready.", tag: LogTag);
 		}
 
 		public void OnPreDisposeEditor() {
-			if (_lang != null) {
-				LanguageManager.RemovePack(_lang);
-				_lang = null;
-			}
+			AssetLoginNotifications.Dispose();
 
 			Instance = null;
 			_core    = null;

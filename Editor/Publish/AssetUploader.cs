@@ -49,7 +49,7 @@ namespace Nox.Assets.Editor {
 				=> request.Progress?.Invoke(progressFrom + ((progressTo - progressFrom) * ratio), message);
 
 			// Attributes declared with the slot: the server matches files by platform+engine, the mod
-			// adds its own (capacity, variant…).
+			// adds its own (capacity, variant...).
 			var attributes = BuildAttributes(request, platform);
 
 			// `required` rules: a slot omitting one of them is refused before any byte is sent.
@@ -78,8 +78,8 @@ namespace Nox.Assets.Editor {
 				if (!string.IsNullOrEmpty(file.Name)) {
 					Report(0f, $"Replacing the existing {file.Name} variant...");
 
-					if (!await assets.DeleteFile(request.Server, request.Endpoint, assetRef, release.Name, file.Name, token))
-						Logger.LogWarning(
+					if (!await assets.DeleteFile(request.Server, request.Endpoint, assetRef, release.Id, file.Name, token))
+						Logger.LogError(
 							$"Could not remove the previous '{file.Name}' variant of version {release.Name}.",
 							tag: LogTag
 						);
@@ -102,15 +102,15 @@ namespace Nox.Assets.Editor {
 				request.Server,
 				request.Endpoint,
 				assetRef,
-				release.Name,
+				release.Id,
 				filePath,
 				new AssetFileReservation {
-					Name       = Path.GetFileName(filePath),
-					Mime       = "application/octet-stream",
+					Name = Path.GetFileName(filePath),
+					Mime = "application/octet-stream",
 					Attributes = attributes
 				},
 				new AssetUploadOptions {
-					Hash   = AssetHash.Parse(hash),
+					Hash = AssetHash.Parse(hash),
 					Length = length
 				},
 				(sent, bytes) => {
@@ -180,7 +180,7 @@ namespace Nox.Assets.Editor {
 			IAssetAttribute[] attributes
 		) {
 			var generic = AssetRules.Conflicts(existing, rules, attributes);
-			var extra   = request.Constraints?.Conflicts(request, existing, rules, attributes);
+			var extra = request.Constraints?.Conflicts(request, existing, rules, attributes);
 
 			if (extra is not { Length: > 0 })
 				return generic;
@@ -214,7 +214,9 @@ namespace Nox.Assets.Editor {
 			CancellationToken token = default
 		) {
 			var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
-			var current  = file;
+			var current = file;
+			var events = assets as IAssetEventsAPI;
+			var type = request?.Endpoint.Type;
 
 			while (current?.Status != null && current.Status.Status.IsPending()) {
 				if (token.IsCancellationRequested)
@@ -236,27 +238,37 @@ namespace Nox.Assets.Editor {
 				if (!string.IsNullOrEmpty(detail))
 					status?.Invoke(detail);
 
-				await UniTask.Delay(TimeSpan.FromSeconds(Math.Clamp(delay, 0.5d, 30d)), ignoreTimeScale: true, cancellationToken: token);
-
 				// The status route addresses the file by its numeric id, not by its name.
 				if (current.Id == 0) {
 					Logger.LogError($"No file id available to poll the status of {assetRef}/{release?.Name}/{current.Name}.", tag: LogTag);
 					return null;
 				}
 
-				current = await assets.FetchFile(
-					request.Server,
-					request.Endpoint,
-					assetRef,
-					release?.Name,
-					current.Id.ToString(),
-					token
-				);
+				var wait = TimeSpan.FromSeconds(Math.Clamp(delay, 0.5d, 30d));
 
-				if (current == null) {
-					Logger.LogError($"Failed to read the status of {assetRef}/{release?.Name}/{file.Name}.", tag: LogTag);
-					return null;
+				var pushed = events != null && !string.IsNullOrEmpty(type)
+					? await events.WaitFile(type, current.Id, current.Name, wait, token)
+					: null;
+
+				if (pushed?.Status == null) {
+					await UniTask.Delay(wait, ignoreTimeScale: true, cancellationToken: token);
+
+					pushed = await assets.FetchFile(
+						request.Server,
+						request.Endpoint,
+						assetRef,
+						release?.Id ?? 0u,
+						current.Id.ToString(),
+						token
+					);
+
+					if (pushed == null) {
+						Logger.LogError($"Failed to read the status of {assetRef}/{release?.Name}/{file.Name}.", tag: LogTag);
+						return null;
+					}
 				}
+
+				current = pushed;
 			}
 
 			Logger.Log($"Asset processing completed: {current?.Status?.Status} ({current?.Size ?? 0} bytes).", tag: LogTag);

@@ -15,7 +15,7 @@ namespace Nox.Assets.Editor {
 	public static class AssetRules {
 		public const string LogTag = "AssetsEditor";
 
-		/// <summary>Endpoint the instance declares for the identifier key (<c>a</c>, <c>w</c>, <c>m</c>…).</summary>
+		/// <summary>Endpoint the instance declares for the identifier key (<c>a</c>, <c>w</c>, <c>m</c>...).</summary>
 		public static async UniTask<AssetEndpoint> Endpoint(string key, string server, CancellationToken token = default) {
 			var cache = Editor.Cache;
 

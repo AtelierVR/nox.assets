@@ -1,7 +1,7 @@
 # Nox — Assets
 
 Shared asset pipeline for [Nox](https://nox.hactazia.fr): one cache, one downloader and one editor
-publisher for every asset type (avatars, worlds, mods…).
+publisher for every asset type (avatars, worlds, mods...).
 
 ## What it does
 

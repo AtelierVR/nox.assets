@@ -1,9 +1,11 @@
 using System;
+using System.Linq;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using Nox.CCK.Convertors;
 using Nox.CCK.Network.Assets;
 using Nox.Network.Assets;
+using UnityEngine.Events;
 
 namespace Nox.Assets.Editor {
 	/// <summary>
@@ -14,7 +16,7 @@ namespace Nox.Assets.Editor {
 	public abstract class AssetPublisherSource {
 		// --- identity ---------------------------------------------------------------------------
 
-		/// <summary>Identifier used for the persisted UI state and the foldout ids (<c>world</c>…).</summary>
+		/// <summary>Identifier used for the persisted UI state and the foldout ids (<c>world</c>...).</summary>
 		public abstract string Panel { get; }
 
 		/// <summary>Human name used in the section titles.</summary>
@@ -37,6 +39,16 @@ namespace Nox.Assets.Editor {
 
 		/// <summary>Descriptor/object currently edited (the <c>ObjectField</c> of the panel).</summary>
 		public abstract UnityEngine.Object Selection { get; set; }
+
+		/// <summary>
+		/// Raised when the descriptor was picked outside the panel (the helper of the asset type tracked
+		/// it: another scene opened, a descriptor selected in the hierarchy).
+		/// </summary>
+		public readonly UnityEvent<UnityEngine.Object> SelectionChanged = new();
+
+		/// <summary>Reports a selection the panel did not make itself.</summary>
+		protected void RaiseSelectionChanged(UnityEngine.Object selection)
+			=> SelectionChanged.Invoke(selection);
 
 		/// <summary>Compatible objects offered by the searchable selector.</summary>
 		public virtual UnityEngine.Object[] Candidates()
@@ -67,17 +79,17 @@ namespace Nox.Assets.Editor {
 		public virtual string AssetRef
 			=> Attached?.Id.ToString();
 
-		/// <summary>Version to publish; written back to the descriptor by the implementation.</summary>
-		public abstract ushort Version { get; set; }
+		/// <summary>Release to publish; written back to the descriptor by the implementation.</summary>
+		public abstract uint Release { get; set; }
 
 		/// <summary>Raised when <see cref="Attached"/> changed, so the form refreshes itself.</summary>
-		public event Action<IAsset> AttachedChanged;
+		public readonly UnityEvent<IAsset> AttachedChanged = new();
 
 		/// <summary>Fetches (or creates) the asset with <paramref name="id"/> and attaches it.</summary>
 		public abstract UniTask<IAsset> AttachAsync(uint id);
 
 		/// <summary>
-		/// Attaches the asset already stored on the descriptor (<c>publishId</c>) without asking the user:
+		/// Attaches the asset already stored on the descriptor (<see cref="IPublisher.Attached"/>) without asking the user:
 		/// a descriptor that was published before reopens with its asset attached. Returns <c>true</c>
 		/// when something was attached; failures stay silent (the attach form is then shown).
 		/// </summary>
@@ -100,7 +112,7 @@ namespace Nox.Assets.Editor {
 			AttachedTitle       = asset?.Title?.Resolve() ?? string.Empty;
 			AttachedDescription = asset?.Description?.Resolve() ?? string.Empty;
 
-			AttachedChanged?.Invoke(asset);
+			AttachedChanged.Invoke(asset);
 		}
 
 		/// <summary>Re-reads the attached asset (after an update) and notifies the form.</summary>
@@ -128,7 +140,7 @@ namespace Nox.Assets.Editor {
 		public virtual object State
 			=> Selection;
 
-		/// <summary>Extra information rows (world capacity, viseme count…).</summary>
+		/// <summary>Extra information rows (world capacity, viseme count...).</summary>
 		public virtual AssetInfoEntry[] Info
 			=> Array.Empty<AssetInfoEntry>();
 
@@ -143,61 +155,129 @@ namespace Nox.Assets.Editor {
 			set => AssetPublishSettings.Set(Panel, "release_note", value ?? string.Empty);
 		}
 
-		/// <summary>Release currently published under <see cref="Version"/>, or <c>null</c>.</summary>
-		public async UniTask<IAssetRelease> FetchCurrentReleaseAsync(CancellationToken token = default) {
-			var assets = Editor.Pipeline;
-
-			if (assets == null || string.IsNullOrEmpty(Server) || string.IsNullOrEmpty(AssetRef) || Version == 0)
-				return null;
-
-			return await assets.FetchRelease(Server, Endpoint, AssetRef, Version.ToString(), true, token);
-		}
-
-		/// <summary>Applies <paramref name="note"/> to the release of the current version.</summary>
-		public async UniTask<bool> SaveReleaseNoteAsync(string note, CancellationToken token = default) {
-			var assets = Editor.Pipeline;
-
-			if (assets == null || string.IsNullOrEmpty(Server) || string.IsNullOrEmpty(AssetRef) || Version == 0)
-				return false;
-
-			var release = await assets.UpdateRelease(
-				Server,
-				Endpoint,
-				AssetRef,
-				Version.ToString(),
-				new AssetReleaseRequest { Changelog = (note ?? string.Empty).ToTranslated() },
-				token
-			);
-
-			return release != null;
+		/// <summary>
+		/// Title (<c>title</c>) of the release about to be published, persisted the same way. Empty keeps
+		/// the title the asset already has: nothing is sent in that case.
+		/// </summary>
+		public string ReleaseTitle {
+			get => AssetPublishSettings.Get(Panel, "release_title", string.Empty);
+			set => AssetPublishSettings.Set(Panel, "release_title", value ?? string.Empty);
 		}
 
 		/// <summary>
-		/// Releases the asset already carries. The node has no list route, so the versions are probed
-		/// from <paramref name="from"/> down to 1 and the ones that do not exist are skipped.
+		/// Channel (<c>stable</c>, <c>candidate</c>, <c>nightly</c>) of the release about to be published,
+		/// persisted the same way.
 		/// </summary>
-		public async UniTask<IAssetRelease[]> FetchReleasesAsync(
-			int from,
+		public AssetChannel ReleaseChannel {
+			get => AssetPublishSettings.Get(Panel, "release_channel", AssetChannel.Stable);
+			set => AssetPublishSettings.Set(Panel, "release_channel", value);
+		}
+
+		/// <summary>
+		/// Name (<c>name</c>) of the release about to be published — what the form shows, and what a rename
+		/// sends (<c>PATCH .../releases/{release}</c>). Persisted the same way; empty names the release after
+		/// <see cref="Release"/>.
+		/// </summary>
+		public string ReleaseName {
+			get => AssetPublishSettings.Get(Panel, "release_name", string.Empty);
+			set => AssetPublishSettings.Set(Panel, "release_name", value ?? string.Empty);
+		}
+
+		/// <summary>Name the release is named with when it is created or renamed: the typed one, else the release number.</summary>
+		public string CurrentReleaseName
+			=> string.IsNullOrWhiteSpace(ReleaseName)
+				? Release.ToString()
+				: ReleaseName.Trim();
+
+		/// <summary>
+		/// Numeric id (<c>id</c>) a new release is created with, as typed in the form. Persisted the same way;
+		/// empty lets the node assign the next free one.
+		/// </summary>
+		public string ReleaseId {
+			get => AssetPublishSettings.Get(Panel, "release_id", string.Empty);
+			set => AssetPublishSettings.Set(Panel, "release_id", value ?? string.Empty);
+		}
+
+		/// <summary>Numeric id a new release is created with, or <c>0</c> to let the node assign one.</summary>
+		public uint CurrentReleaseId
+			=> uint.TryParse(ReleaseId, out var id) ? id : 0u;
+
+		/// <summary>Release named <see cref="CurrentReleaseName"/>, or <c>null</c> when it does not exist yet.</summary>
+		public async UniTask<IAssetRelease> FetchCurrentReleaseAsync(CancellationToken token = default) {
+			var assets = Editor.Pipeline;
+
+			if (assets == null || string.IsNullOrEmpty(Server) || string.IsNullOrEmpty(AssetRef))
+				return null;
+
+			return await assets.FetchRelease(Server, Endpoint, AssetRef, CurrentReleaseName, true, token);
+		}
+
+		/// <summary>
+		/// Applies the given name, title, note and channel to the release of the current release number. The
+		/// release is read by its name, then patched by its id, so renaming it never looks up a name that does
+		/// not exist yet.
+		/// </summary>
+		public async UniTask<bool> SaveReleaseAsync(
+			string        title,
+			string        note,
+			AssetChannel  channel,
 			CancellationToken token = default
 		) {
 			var assets = Editor.Pipeline;
 
 			if (assets == null || string.IsNullOrEmpty(Server) || string.IsNullOrEmpty(AssetRef))
+				return false;
+
+			var current = await assets.FetchRelease(Server, Endpoint, AssetRef, CurrentReleaseName, true, token);
+
+			if (current == null || current.Id == 0)
+				return false;
+
+			var request = new AssetReleaseRequest {
+				Name      = CurrentReleaseName,
+				Changelog = (note ?? string.Empty).ToTranslated(),
+				Channel   = channel
+			};
+
+			// An empty title is not sent: the field would clear the stored one instead of leaving it.
+			if (!string.IsNullOrWhiteSpace(title))
+				request.Title = title.ToTranslated();
+
+			var release = await assets.UpdateRelease(
+				Server,
+				Endpoint,
+				AssetRef,
+				current.Id,
+				request,
+				token
+			);
+
+
+
+			if (release == null)
+				return false;
+
+			ReleaseName = release.Name ?? string.Empty;
+
+			return true;
+		}
+
+		/// <summary>
+		/// Releases the asset already carries, newest first (<c>GET .../releases</c>), matching
+		/// <paramref name="query"/> when one is typed. Every status is asked for, so a release left queued by
+		/// an interrupted publish still shows up.
+		/// </summary>
+		public async UniTask<IAssetRelease[]> FetchReleasesAsync(string query = null, CancellationToken token = default) {
+			var assets = Editor.Pipeline;
+
+			if (assets == null || string.IsNullOrEmpty(Server) || string.IsNullOrEmpty(AssetRef))
 				return Array.Empty<IAssetRelease>();
 
-			var found = new System.Collections.Generic.List<IAssetRelease>();
+			var releases = await assets.FetchReleases(Server, Endpoint, AssetRef, query, new[] { "all" }, token);
 
-			for (var version = Math.Max(from, 0); version >= 1; version--) {
-				if (token.IsCancellationRequested)
-					break;
-
-				var release = await assets.FetchRelease(Server, Endpoint, AssetRef, version.ToString(), true, token);
-
-				if (release != null)
-					found.Add(release);
-			}
-
-			return found.ToArray();
+			return releases is not { Length: > 0 }
+				? Array.Empty<IAssetRelease>()
+				: releases.Where(release => release != null).OrderByDescending(release => release.Id).ToArray();
 		}
 
 		/// <summary>Extra sections (foldouts) of the form.</summary>
@@ -207,8 +287,8 @@ namespace Nox.Assets.Editor {
 		/// <summary>Called by the panel when the editor initializes, before any UI is built.</summary>
 		public virtual void Initialize(Nox.CCK.Mods.Cores.IEditorModCoreAPI api) { }
 
-		/// <summary>Called when the auto-increment changed the version.</summary>
-		public virtual void OnVersionResolved(ushort version) { }
+		/// <summary>Called when the auto-increment changed the release.</summary>
+		public virtual void OnVersionResolved(uint version) { }
 
 		/// <summary>Called once the release is published, so the mod refreshes its own state.</summary>
 		public virtual void OnPublished(AssetPublishResult result) { }

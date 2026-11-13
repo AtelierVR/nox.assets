@@ -46,6 +46,12 @@
       "type": "depends",
       "version": ">=1.0.0",
       "register": "git+https://github.com/AtelierVR/nox.editor.panel.git"
+    },
+    {
+      "id": "servers",
+      "type": "recommends",
+      "version": ">=1.0.0",
+      "register": "git+https://github.com/AtelierVR/nox.servers.git"
     }
   ],
   "constraints": [
@@ -64,6 +70,10 @@
     {
       "type": "after",
       "id": "nox.editor.panel"
+    },
+    {
+      "type": "after",
+      "id": "servers"
     }
   ],
   "entrypoints": {

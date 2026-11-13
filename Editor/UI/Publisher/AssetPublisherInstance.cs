@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using Cysharp.Threading.Tasks;
 using Nox.CCK.Convertors;
@@ -28,8 +27,8 @@ namespace Nox.Assets.Editor {
 	public class AssetPublisherInstance : IInstance {
 		private const string LogTag = "AssetsPublisherUI";
 
-		private readonly IPanel               _panel;
-		private readonly IWindow              _window;
+		private readonly IPanel _panel;
+		private readonly IWindow _window;
 		private readonly AssetPublisherSource _source;
 
 		private VisualElement _root;
@@ -38,31 +37,49 @@ namespace Nox.Assets.Editor {
 		private VisualElement _noSelection;
 		private VisualElement _attachSection;
 		private VisualElement _attachedSection;
+		private AssetPublishFoldout _notificationsFoldout;
+		private VisualElement _notifications;
 
-		private ObjectField           _selection;
-		private TextField             _attachId;
-		private TextField             _attachServer;
-		private TextField             _infoName;
-		private TextField             _infoDescription;
-		private TextField             _infoServer;
-		private TextField             _infoId;
-		private UnsignedIntegerField  _version;
-		private TextField             _releaseNote;
-		private VisualElement         _releases;
-		private Button                _saveNote;
-		private PlatformPopupField    _platforms;
-		private Button                _publish;
-		private AssetImageGrid        _images;
+		private ObjectField _selection;
+		private TextField _attachId;
+		private TextField _attachServer;
+		private TextField _infoName;
+		private TextField _infoDescription;
+		private TextField _infoServer;
+		private TextField _infoId;
+		private ReleaseSelectionField _releaseField;
+		private TextField _releaseName;
+		private TextField _releaseId;
+		private TextField _releaseNote;
+		private TextField _releaseTitle;
+		private ChoicePopupField<AssetChannel> _releaseChannel;
+		private LocalizedButton _saveNote;
+
+		/// <summary>Note shown instead of « Save » while the release does not exist yet (it is created by the publish).</summary>
+		private LocalizedNotificationElement _releaseHint;
+
+		/// <summary>Whether the release the form describes exists on the node — the publish creates it otherwise.</summary>
+		private bool _releaseExists;
+		private PlatformPopupField _platforms;
+		private Button _publish;
+		private AssetImageGrid _images;
 
 		private VisualElement _progressContainer;
-		private ProgressBar   _progress;
-		private Label         _status;
-		private Label         _result;
+		private ProgressBar _progress;
+		private Label _status;
+		private VisualElement _resultContainer;
+		private Label _resultSuccess;
+		private Label _resultFailed;
+		private Label _result;
 
 		private bool _publishing;
 
 		/// <summary>Selection the auto-attach was already attempted for (avoid retry loops).</summary>
 		private UnityEngine.Object _autoAttachTried;
+
+		/// <summary>Release picked in the dropdown, kept so the publish targets it even when the descriptor
+		/// could not be written (prefab stage, working copy...).</summary>
+		private IAssetRelease _selectedRelease;
 
 		/// <summary><c>server:id</c> of the asset the grid was last loaded for.</summary>
 		private string _imagesBoundFor;
@@ -86,11 +103,12 @@ namespace Nox.Assets.Editor {
 		private double _nextUserFetch;
 
 		public AssetPublisherInstance(IPanel panel, IWindow window, AssetPublisherSource source) {
-			_panel  = panel;
+			_panel = panel;
 			_window = window;
 			_source = source ?? throw new ArgumentNullException(nameof(source));
 
-			_source.AttachedChanged += _ => RefreshSelection();
+			_source.AttachedChanged.AddListener(OnAttachedChanged);
+			_source.SelectionChanged.AddListener(OnSelectionChanged);
 		}
 
 		// ---------------------------------------------------------------------------------------
@@ -111,7 +129,11 @@ namespace Nox.Assets.Editor {
 
 		public void OnDestroy() {
 			EditorApplication.update -= OnEditorUpdate;
+			_source.AttachedChanged.RemoveListener(OnAttachedChanged);
+			_source.SelectionChanged.RemoveListener(OnSelectionChanged);
 			LanguageManager.OnLanguageChanged.RemoveListener(OnLanguageChanged);
+			AssetNotificationHelper.OnNotificationsChanged.RemoveListener(OnNotificationsChanged);
+			EditorApplication.projectChanged -= OnProjectChanged;
 
 			if (_userSubscription != null) {
 				Editor.CoreAPI?.EventAPI.Unsubscribe(_userSubscription);
@@ -120,7 +142,7 @@ namespace Nox.Assets.Editor {
 
 			AssetPublisherNotifications.Clear(_source);
 
-			if (_panel is Nox.Assets.Editor.AssetPublisherPanel provider)
+			if (_panel is AssetPublisherPanel provider)
 				provider.Instance = null;
 		}
 
@@ -137,7 +159,7 @@ namespace Nox.Assets.Editor {
 			header.AddToClassList("border-b");
 
 			_selection = new ObjectField(_source.Label) {
-				objectType        = _source.DescriptorType,
+				objectType = _source.DescriptorType,
 				allowSceneObjects = true
 			};
 			_selection.AddToClassList("large");
@@ -165,9 +187,13 @@ namespace Nox.Assets.Editor {
 			scroll.Add(_body);
 			_root.Add(scroll);
 
-			_notLogged       = BuildStateBox("Not Logged In", "You need to be logged in to publish.");
-			_noSelection     = BuildStateBox($"No {_source.Label} Selected", $"Please select a {_source.Label.ToLowerInvariant()} to continue.");
-			_attachSection   = BuildAttachSection();
+			_notLogged = BuildStateBox("assets.publisher.not_logged.title", "assets.publisher.not_logged.detail");
+			_noSelection = BuildStateBox(
+				"assets.publisher.no_selection.title",
+				"assets.publisher.no_selection.detail",
+				_source.Label
+			);
+			_attachSection = BuildAttachSection();
 			_attachedSection = BuildAttachedSection();
 
 			_body.Add(_notLogged);
@@ -191,28 +217,78 @@ namespace Nox.Assets.Editor {
 			_root.Add(footer);
 
 			// --- Progress / result ---------------------------------------------------------
-			_progressContainer = new VisualElement { style = { display = DisplayStyle.None } };
-			_progressContainer.AddToClassList("p-8");
+			// Drawn over the panel, like the old publisher UXML: a modal layer covering the page with
+			// a sheet pinned at its bottom (title, status, progress bar), then the same sheet for the
+			// outcome of the publish.
+			_progressContainer = AssetPanelOverlay.Build(out var progressSheet);
 
-			_status   = AssetLocalization.Label("assets.builder.preparing");
+			var progressTitle = AssetLocalization.Label("assets.publisher.publish");
+			progressTitle.AddToClassList("text-lg");
+			progressTitle.AddToClassList("text-center");
+			progressSheet.Add(AssetPanelOverlay.Heading(progressTitle));
+
+			_status = AssetLocalization.Label("assets.builder.preparing");
+			_status.AddToClassList("margin-x");
+			_status.AddToClassList("my-16");
+
 			_progress = new ProgressBar { value = 0 };
 			_progress.AddToClassList("large");
+			_progress.AddToClassList("margin");
 
-			_progressContainer.Add(_status);
-			_progressContainer.Add(_progress);
+			progressSheet.Add(_status);
+			progressSheet.Add(_progress);
 			_root.Add(_progressContainer);
 
-			_result = new Label { style = { display = DisplayStyle.None, whiteSpace = WhiteSpace.Normal } };
-			_result.AddToClassList("p-8");
-			_root.Add(_result);
+			_resultContainer = AssetPanelOverlay.Build(out var resultSheet);
+
+			// The heading carries the keyword of the outcome, coloured; the message under it keeps the
+			// normal text colour, so it stays readable whatever the result.
+			var resultHeading = new VisualElement();
+			resultHeading.AddToClassList("border-b");
+			resultHeading.AddToClassList("mb-8");
+			resultHeading.AddToClassList("pb-8");
+
+			_resultSuccess = AssetLocalization.Label("assets.publisher.published");
+			_resultSuccess.style.display = DisplayStyle.None;
+			_resultSuccess.AddToClassList("text-lg");
+			_resultSuccess.AddToClassList("text-center");
+			_resultSuccess.AddToClassList("text-success");
+
+			_resultFailed = AssetLocalization.Label("assets.publisher.failed");
+			_resultFailed.style.display = DisplayStyle.None;
+			_resultFailed.AddToClassList("text-lg");
+			_resultFailed.AddToClassList("text-center");
+			_resultFailed.AddToClassList("text-danger");
+
+			resultHeading.Add(_resultSuccess);
+			resultHeading.Add(_resultFailed);
+			resultSheet.Add(resultHeading);
+
+			_result = new Label { style = { whiteSpace = WhiteSpace.Normal } };
+			_result.AddToClassList("margin-x");
+			_result.AddToClassList("my-16");
+			resultSheet.Add(_result);
+
+			var dismiss = AssetLocalization.Button(
+				() => _resultContainer.style.display = DisplayStyle.None,
+				"assets.common.ok"
+			);
+			dismiss.AddToClassList("large");
+			resultSheet.Add(dismiss);
+
+			_root.Add(_resultContainer);
 
 			// --- Initial state -------------------------------------------------------------
-			// The user can log in (or out) while the panel is open: follow the event bus and the editor loop
-			// (the event may fire before this panel subscribes).
-			_userSubscription = Editor.CoreAPI?.EventAPI.Subscribe("user_updated", _ => OnUserUpdated());
-			_lastUser         = CurrentUser?.Identifier.ToString() ?? string.Empty;
+			// The user can log in (or out) while the panel is open: follow the event bus;
+			// the update loop below only retries the initial fetch.
+			_userSubscription = Editor.CoreAPI?.EventAPI.Subscribe("user_update", _ => OnUserUpdated());
+			_lastUser = CurrentUser?.Identifier.ToString() ?? string.Empty;
 			EditorApplication.update += OnEditorUpdate;
 			LanguageManager.OnLanguageChanged.AddListener(OnLanguageChanged);
+
+			AssetNotificationHelper.OnNotificationsChanged.AddListener(OnNotificationsChanged);
+			EditorApplication.projectChanged += OnProjectChanged;
+			OnNotificationsChanged(AssetNotificationHelper.Notifications.ToArray());
 
 			RefreshLogin();
 			RefreshSelection();
@@ -224,6 +300,52 @@ namespace Nox.Assets.Editor {
 			EnsureUserAsync().Forget();
 
 			return _root;
+		}
+
+		// ---------------------------------------------------------------------------------------
+		// Notifications
+		// ---------------------------------------------------------------------------------------
+
+		/// <summary>
+		/// A language pack may have been reimported (a value changed in a <c>lang.asset</c>): the labels of the
+		/// form resolved their text when they were built, so they are refreshed here before the notifications
+		/// — built from the same keys — are rebuilt.
+		/// </summary>
+		private void OnProjectChanged() {
+			AssetLocalization.Refresh(_root);
+			OnNotificationsChanged(AssetNotificationHelper.Notifications.ToArray());
+		}
+
+		private void OnNotificationsChanged(AssetNotification[] notifications) {
+			if (_notifications == null)
+				return;
+
+			_notifications.Clear();
+
+			foreach (var notification in AssetNotificationHelper.Sorted(_source.Panel, notifications)) {
+				if (notification?.Content is not { Length: > 0 })
+					continue;
+
+				var element = new LocalizedNotificationElement {
+					Kind = notification.Type.ToNotificationKind(),
+					LangKey = notification.Content[0],
+					LangArgs = notification.Content[1..]
+				};
+				element.AddToClassList("mb-8");
+
+				foreach (var action in notification.Actions)
+					element.AddAction(action.Content[0], () => action.Action.Invoke(), action.Content[1..]);
+
+				_notifications.Add(element);
+			}
+
+			// The empty state is a placeholder, not a notification: it is not counted in the title.
+			var count = _notifications.childCount;
+
+			if (count == 0)
+				_notifications.Add(AssetLocalization.Label("assets.publisher.notifications.empty"));
+
+			_notificationsFoldout.LangArgs = new object[] { count };
 		}
 
 		// ---------------------------------------------------------------------------------------
@@ -259,8 +381,8 @@ namespace Nox.Assets.Editor {
 			title.AddToClassList("mb-8");
 			box.Add(title);
 
-			_attachId = AddRow(box, "assets.publisher.id", new TextField { }, "(auto-generate)") as TextField;
-			_attachServer = AddRow(box, "assets.publisher.server", new TextField { }, "(auto-filled)") as TextField;
+			_attachId = AddRow(box, "assets.publisher.id", new TextField { }, AssetLocalization.Text("assets.publisher.id.placeholder")) as TextField;
+			_attachServer = AddRow(box, "assets.publisher.server", new TextField { }, AssetLocalization.Text("assets.publisher.server.placeholder")) as TextField;
 
 			if (_attachServer != null)
 				_attachServer.SetEnabled(false);
@@ -284,19 +406,19 @@ namespace Nox.Assets.Editor {
 			var info = new VisualElement();
 
 			_infoServer = AddReadOnlyRow(info, "assets.publisher.server");
-			_infoId     = AddReadOnlyRow(info, "assets.publisher.id");
+			_infoId = AddReadOnlyRow(info, "assets.publisher.id");
 
 			_infoName = AddRow(info, "assets.publisher.name", new TextField { }, null) as TextField;
 			_infoDescription = AddRow(info, "assets.publisher.description", new TextField { multiline = true }, null) as TextField;
 
-			// Values the mod contributes (capacity, viseme count…): typed rows, above the buttons.
+			// Values the mod contributes (capacity, viseme count...): typed rows, above the buttons.
 			foreach (var entry in _source.Info)
 				if (entry != null)
 					info.Add(entry.Build());
 
 			var refresh = AssetLocalization.Button(() => _source.RefreshAsync().Forget(), "assets.common.refresh");
-			var detach  = AssetLocalization.Button(() => { _source.Detach(); RefreshSelection(); }, "assets.publisher.detach");
-			var update  = AssetLocalization.Button(() => UpdateInfoAsync().Forget(), "assets.publisher.update");
+			var detach = AssetLocalization.Button(() => { _source.Detach(); RefreshSelection(); }, "assets.publisher.detach");
+			var update = AssetLocalization.Button(() => UpdateInfoAsync().Forget(), "assets.publisher.update");
 
 			var actions = new VisualElement { style = { flexDirection = FlexDirection.Row } };
 			actions.AddToClassList("mt-8");
@@ -319,25 +441,54 @@ namespace Nox.Assets.Editor {
 			versionLabel.style.minWidth = 100;
 			versionRow.Add(versionLabel);
 
-			_version = new UnsignedIntegerField { value = _source.Version, style = { flexGrow = 1, marginRight = 4 } };
-			_version.AddToClassList("large");
-			_version.RegisterValueChangedCallback(evt => {
-				_source.Version = (ushort)evt.newValue;
-				_releaseCheckedFor = null;
-				RefreshSaveNoteAsync().Forget();
-			});
-			versionRow.Add(_version);
-
-			var detect = new Button(() => DetectVersionAsync().Forget()) { style = { minWidth = 80 } };
-			// Localized button: the text comes from the language pack, not from the constructor.
-			var detectButton = AssetLocalization.Button(() => DetectVersionAsync().Forget(), "assets.common.detect");
-			detectButton.style.minWidth = 80;
-			detectButton.AddToClassList("large");
-			versionRow.Add(detectButton);
+			// The releases the asset already carries, and « create » for the next one: the list is read when
+			// the popup opens, so a version published elsewhere shows up without refreshing the panel.
+			_releaseField = new ReleaseSelectionField {
+				style = { flexGrow = 1 },
+				Releases = query => _source.FetchReleasesAsync(query),
+				Describe = DescribeRelease
+			};
+			_releaseField.ReleaseSelected += ApplyRelease;
+			_releaseField.CreateRequested += () => CreateReleaseAsync().Forget();
+			versionRow.Add(_releaseField);
 			release.Add(versionRow);
 
-			AddToggleRow(release, "assets.publisher.auto_version", "auto_version");
-			AddToggleRow(release, "assets.publisher.strict_version", "strict_version");
+			// Identifier of the release on the node. Only a new release can be given one — the node assigns the
+			// next free number when it stays empty — so the field is read-only once the release exists.
+			_releaseId = AddRow(
+				release,
+				"assets.publisher.release.id",
+				new TextField(),
+				_source.Release.ToString()
+			) as TextField;
+			_releaseId.RegisterValueChangedCallback(evt => _source.ReleaseId = evt.newValue);
+			RefreshReleaseId(null);
+
+			// Name (slug) of the release: the route key its files are addressed with. Empty keeps the version,
+			// which is what the release is called by default — so a new release starts with nothing in it.
+			_releaseName = AddRow(
+				release,
+				"assets.publisher.release.name",
+				new TextField { value = _source.ReleaseName ?? string.Empty },
+				null
+			) as TextField;
+			_releaseName.RegisterValueChangedCallback(evt => {
+				// Only stored: the dropdown keeps showing the release as the node knows it until « Save » — a
+				// character typed here is not a name yet, and the existence check is not run per keystroke.
+				_source.ReleaseName = evt.newValue;
+			});
+
+			// Title and channel of the release: the other writable fields of the release route
+			// (its name is the version, the route key the files are addressed with).
+			_releaseTitle = AddRow(
+				release,
+				"assets.publisher.release.title",
+				new TextField { value = _source.ReleaseTitle ?? string.Empty },
+				null
+			) as TextField;
+			_releaseTitle.RegisterValueChangedCallback(evt => _source.ReleaseTitle = evt.newValue);
+
+			_releaseChannel = BuildChannelRow(release, "assets.publisher.release.channel");
 
 			// Changelog of the release, laid out like the Description field of the information block:
 			// it is stored on the release when it is created (publish), or patched by « Save ».
@@ -345,33 +496,50 @@ namespace Nox.Assets.Editor {
 			_releaseNote.style.minHeight = 80;
 			_releaseNote.RegisterValueChangedCallback(evt => _source.ReleaseNote = evt.newValue);
 
+			// The release does not exist yet when the form opens: the note above « Save » says it is the
+			// publish that creates it, with the name, id, title and note typed here.
+			_releaseHint = new LocalizedNotificationElement {
+				Kind = NotificationKind.Info,
+				LangKey = "assets.publisher.release.pending",
+				LangArgs = new object[] { _source.CurrentReleaseName }
+			};
+			_releaseHint.AddToClassList("mb-8");
+			release.Add(_releaseHint);
+
 			var noteActions = new VisualElement { style = { flexDirection = FlexDirection.Row } };
 			noteActions.AddToClassList("mt-8");
 
-			// Saving only makes sense when the release of that version already exists.
-			_saveNote = AssetLocalization.Button(() => SaveReleaseNoteAsync().Forget(), "assets.common.save");
+			// « Save » patches the release the form describes: it only makes sense once the publish created it.
+			_saveNote = AssetLocalization.Button(() => SaveReleaseAsync().Forget(), "assets.common.save");
 			_saveNote.AddToClassList("large");
 			_saveNote.style.flexGrow = 1;
 			_saveNote.SetEnabled(false);
 			noteActions.Add(_saveNote);
-
-			var loadReleases = AssetLocalization.Button(() => LoadReleasesAsync().Forget(), "assets.publisher.published_releases");
-			loadReleases.AddToClassList("large");
-			loadReleases.style.flexGrow = 1;
-			loadReleases.style.marginLeft = 4;
-			noteActions.Add(loadReleases);
-
 			release.Add(noteActions);
 
-			// Releases already uploaded: one row per version, with its status and file count.
-			_releases = new VisualElement { style = { marginTop = 8 } };
-			release.Add(_releases);
+			RefreshSaveNoteState();
 
 			container.Add(Foldout("release", "assets.publisher.release", release));
 
 			// --- Images ----------------------------------------------------------------------
 			_images = new AssetImageGrid();
 			container.Add(Foldout("images", "assets.publisher.images", _images));
+
+			// --- Notifications ---------------------------------------------------------------
+			// Messages every asset kind pushes into the shared list (see AssetNotificationHelper), the same
+			// ones the builder panel shows. They describe the attached asset, so the section lives with the
+			// others: it is hidden with them, styled and remembered like them (see Foldout).
+			_notifications = new VisualElement { name = "notifications" };
+			_notificationsFoldout = Foldout("notifications", "assets.publisher.notifications", _notifications, true, 0);
+			container.Add(_notificationsFoldout);
+
+			// --- Advanced --------------------------------------------------------------------
+			// Version policies of the release: opt-in, so a release is published under the version and the
+			// name typed in the release section.
+			var advanced = new VisualElement();
+			AddToggleRow(advanced, "assets.publisher.auto_version", "auto_version");
+			AddToggleRow(advanced, "assets.publisher.strict_version", "strict_version");
+			container.Add(Foldout("advanced", "assets.publisher.advanced", advanced, false));
 
 			// --- Sections contributed by the mod ---------------------------------------------
 			foreach (var section in _source.Sections) {
@@ -386,7 +554,7 @@ namespace Nox.Assets.Editor {
 			return container;
 		}
 
-			private VisualElement Foldout(
+		private AssetPublishFoldout Foldout(
 			string id,
 			string langKey,
 			VisualElement content,
@@ -417,12 +585,16 @@ namespace Nox.Assets.Editor {
 		}
 
 		/// <summary>
-		/// Row of a value the user cannot change (server, id…): a read-only field, so it lines up with the
+		/// Row of a value the user cannot change (server, id...): a read-only field, so it lines up with the
 		/// editable rows instead of looking like a label.
 		/// </summary>
 		private static TextField AddReadOnlyRow(VisualElement parent, string labelKey) {
 			var field = new TextField { isReadOnly = true };
+
+			// Shared class of the panels (nox.style.uss): it carries the look of a value the user cannot edit.
+			field.AddToClassList("readonly");
 			field.AddToClassList("large");
+
 			return AddRow(parent, labelKey, field, null) as TextField;
 		}
 
@@ -432,13 +604,59 @@ namespace Nox.Assets.Editor {
 			label.style.minWidth = 150;
 			row.Add(label);
 
-			var toggle = new Toggle { value = AssetPublishSettings.Get(_source.Panel, key, true) };
+			var toggle = new Toggle { value = AssetPublishSettings.Get(_source.Panel, key, false) };
 			toggle.AddToClassList("large");
 			toggle.style.flexGrow = 1;
 			toggle.RegisterValueChangedCallback(evt => AssetPublishSettings.Set(_source.Panel, key, evt.newValue));
 
 			row.Add(toggle);
 			parent.Add(row);
+		}
+
+		/// <summary>Channels offered by the release section, in the order of the popup.</summary>
+		private static readonly AssetChannel[] Channels = {
+			AssetChannel.Stable,
+			AssetChannel.Candidate,
+			AssetChannel.Nightly
+		};
+
+		/// <summary>Localized name of a channel.</summary>
+		private static string ChannelName(AssetChannel channel)
+			=> AssetLocalization.Text(channel switch {
+				AssetChannel.Candidate => "assets.publisher.channel.candidate",
+				AssetChannel.Nightly => "assets.publisher.channel.nightly",
+				_ => "assets.publisher.channel.stable"
+			});
+
+		/// <summary>Channel shown in the form: an unknown channel is published as stable.</summary>
+		private static AssetChannel NormalizeChannel(AssetChannel channel)
+			=> Array.IndexOf(Channels, channel) < 0 ? AssetChannel.Stable : channel;
+
+		/// <summary>Row selecting the channel of the release.</summary>
+		private ChoicePopupField<AssetChannel> BuildChannelRow(VisualElement parent, string labelKey) {
+			var row = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, marginBottom = 8 } };
+			var label = AssetLocalization.Label(labelKey);
+			label.style.minWidth = 100;
+			row.Add(label);
+
+			var field = new ChoicePopupField<AssetChannel>(ChannelName) { style = { flexGrow = 1 } };
+			field.SetChoices(Channels);
+			field.SetSelectionWithoutNotify(new[] { NormalizeChannel(_source.ReleaseChannel) });
+			field.SelectionChanged += _ => _source.ReleaseChannel = field.Value;
+
+			row.Add(field);
+			parent.Add(row);
+			return field;
+		}
+
+		/// <summary>Shows the channel stored for the panel in the popup.</summary>
+		private void RefreshReleaseChannel() {
+			if (_releaseChannel == null)
+				return;
+
+			// Setting the selection re-reads the label, so a language change is picked up here too.
+			_releaseChannel.SetChoices(Channels);
+			_releaseChannel.SetSelectionWithoutNotify(new[] { NormalizeChannel(_source.ReleaseChannel) });
 		}
 
 		// ---------------------------------------------------------------------------------------
@@ -510,7 +728,7 @@ namespace Nox.Assets.Editor {
 		}
 
 		private void RefreshLogin() {
-			var user     = CurrentUser;
+			var user = CurrentUser;
 			var loggedIn = LoggedIn;
 
 			_notLogged.style.display = loggedIn ? DisplayStyle.None : DisplayStyle.Flex;
@@ -519,11 +737,11 @@ namespace Nox.Assets.Editor {
 				_attachServer.SetValueWithoutNotify(user.Server);
 
 			if (!loggedIn) {
-				_noSelection.style.display     = DisplayStyle.None;
-				_attachSection.style.display   = DisplayStyle.None;
+				_noSelection.style.display = DisplayStyle.None;
+				_attachSection.style.display = DisplayStyle.None;
 				_attachedSection.style.display = DisplayStyle.None;
 			}
-			
+
 		}
 
 		/// <summary>
@@ -532,7 +750,7 @@ namespace Nox.Assets.Editor {
 		/// simply reacts when the identifier changes.
 		/// </summary>
 		private void OnEditorUpdate() {
-			var user       = CurrentUser;
+			var user = CurrentUser;
 			var identifier = user?.Identifier.ToString() ?? string.Empty;
 
 			if (identifier != _lastUser) {
@@ -550,11 +768,14 @@ namespace Nox.Assets.Editor {
 
 		private void OnSelectionChanged(UnityEngine.Object selection) {
 			_source.Selection = selection;
-
-			// Another descriptor: the asset attached to the previous one is irrelevant.
 			_source.ResetAttached();
 			_autoAttachTried = null;
 
+			RefreshSelection();
+		}
+
+		private void OnAttachedChanged(IAsset asset) {
+			_selectedRelease = null;
 			RefreshSelection();
 		}
 
@@ -580,7 +801,7 @@ namespace Nox.Assets.Editor {
 
 		private bool RefreshSelectionInternal() {
 			var selection = _source.Selection;
-			var attached  = _source.Attached;
+			var attached = _source.Attached;
 
 			_selection.SetValueWithoutNotify(selection);
 
@@ -596,8 +817,10 @@ namespace Nox.Assets.Editor {
 				? DisplayStyle.None
 				: DisplayStyle.Flex;
 
-			_attachSection.style.display   = loggedIn && selection != null && attached == null ? DisplayStyle.Flex : DisplayStyle.None;
-			_attachedSection.style.display = loggedIn && attached != null ? DisplayStyle.Flex : DisplayStyle.None;
+			var hasSelection = selection != null;
+
+			_attachSection.style.display = loggedIn && hasSelection && attached == null ? DisplayStyle.Flex : DisplayStyle.None;
+			_attachedSection.style.display = loggedIn && hasSelection && attached != null ? DisplayStyle.Flex : DisplayStyle.None;
 
 			_platforms?.SetEnabled(selection != null);
 			_publish?.SetEnabled(attached != null && AssetNotificationHelper.Allowed);
@@ -631,20 +854,20 @@ namespace Nox.Assets.Editor {
 			_infoName.SetValueWithoutNotify(_source.AttachedTitle ?? string.Empty);
 			_infoDescription.SetValueWithoutNotify(_source.AttachedDescription ?? string.Empty);
 
-			if (_version != null)
-				_version.SetValueWithoutNotify(_source.Version);
+			if (_releaseField != null)
+				RefreshReleaseLabel(null);
 
-			if (_releaseNote != null)
-				_releaseNote.SetValueWithoutNotify(_source.ReleaseNote ?? string.Empty);
+			_releaseName?.SetValueWithoutNotify(_source.ReleaseName ?? string.Empty);
+			_releaseNote?.SetValueWithoutNotify(_source.ReleaseNote ?? string.Empty);
+			_releaseTitle?.SetValueWithoutNotify(_source.ReleaseTitle ?? string.Empty);
 
-			// A refresh replaces the asset instance but not its identity: compare server:id, so the grid
-			// and the release check only run once per asset.
+			RefreshReleaseChannel();
+
 			var key = attached == null ? null : $"{attached.Server}:{attached.Id}";
 
 			if (attached != null && _images != null && key != _imagesBoundFor) {
 				_imagesBoundFor = key;
 				_images.Bind(attached.Server, _source.Endpoint, attached.Id.ToString());
-				// The asset was just fetched to attach it: show those images instead of fetching it again.
 				_images.ShowAsync(attached).Forget();
 			}
 
@@ -662,7 +885,11 @@ namespace Nox.Assets.Editor {
 			var asset = await _source.AttachAsync(id);
 
 			if (asset == null)
-				Logger.OpenDialog("Error", $"Failed to attach the {_source.Label.ToLowerInvariant()}.", "Ok");
+				Logger.OpenDialog(
+					AssetLocalization.Text("assets.common.error"),
+					AssetLocalization.Text("assets.publisher.attach_failed", _source.Label.ToLowerInvariant()),
+					AssetLocalization.Text("assets.common.ok")
+				);
 
 			RefreshSelection();
 		}
@@ -671,26 +898,153 @@ namespace Nox.Assets.Editor {
 			var updated = await _source.UpdateAsync(_infoName?.value ?? string.Empty, _infoDescription?.value ?? string.Empty);
 
 			if (!updated)
-				Logger.OpenDialog("Error", "Failed to update the information.", "Ok");
-		}
-
-		private async UniTask DetectVersionAsync() {
-			var latest  = await AssetPublisher.DetectLatestVersion(_source.Server, _source.Endpoint, _source.AssetRef);
-			var version = (ushort)(latest + 1);
-
-			_source.Version = version;
-			_version.SetValueWithoutNotify(version);
-		}
-
-		/// <summary>Applies the typed note to the release of the current version.</summary>
-		private async UniTask SaveReleaseNoteAsync() {
-			var saved = await _source.SaveReleaseNoteAsync(_releaseNote?.value ?? string.Empty);
-
-			if (!saved) {
 				Logger.OpenDialog(
-					"Release",
-					$"No release v{_source.Version} to update yet: the changelog is sent when you publish.",
-					"Ok"
+					AssetLocalization.Text("assets.common.error"),
+					AssetLocalization.Text("assets.publisher.release.failed"),
+					AssetLocalization.Text("assets.common.ok")
+				);
+		}
+
+		/// <summary>
+		/// Starts a new release: the next version the node knows of, with an empty title and note — what the
+		/// publish writes. « Create » replaces the old « detect » button of the numeric field.
+		/// </summary>
+		private async UniTask CreateReleaseAsync() {
+			var latest = await AssetPublisher.DetectLatestVersion(_source.Server, _source.Endpoint, _source.AssetRef);
+
+			_source.Release = latest + 1;
+			_source.ReleaseTitle = string.Empty;
+			_source.ReleaseNote = string.Empty;
+			_source.ReleaseChannel = AssetChannel.Stable;
+
+			_source.ReleaseName = string.Empty;
+			_source.ReleaseId = string.Empty;
+			_selectedRelease = null;
+
+			_releaseTitle?.SetValueWithoutNotify(string.Empty);
+			_releaseNote?.SetValueWithoutNotify(string.Empty);
+			_releaseName?.SetValueWithoutNotify(string.Empty);
+			RefreshReleaseChannel();
+
+			_releaseCheckedFor = null;
+			_releaseExists = false;
+			RefreshSaveNoteState();
+			RefreshReleaseLabel(false);
+			RefreshReleaseId(null);
+			RefreshSaveNoteAsync().Forget();
+		}
+
+		/// <summary>
+		/// Applies the release picked in the dropdown: its version becomes the one to publish, and its title,
+		/// note and channel are shown, ready to be patched by « Save ».
+		/// </summary>
+		private void ApplyRelease(IAssetRelease release) {
+			if (release == null)
+				return;
+
+			_source.ReleaseName = release.Name ?? string.Empty;
+			_source.Release = release.Id;
+			_selectedRelease = release;
+			_source.ReleaseId = string.Empty; // its id is the one the node gave it
+			_releaseName?.SetValueWithoutNotify(_source.ReleaseName);
+
+			var note = release.Changelog?.Resolve() ?? string.Empty;
+			_source.ReleaseNote = note;
+			_releaseNote?.SetValueWithoutNotify(note);
+
+			var title = release.Title?.Resolve() ?? string.Empty;
+			_source.ReleaseTitle = title;
+			_releaseTitle?.SetValueWithoutNotify(title);
+
+			_source.ReleaseChannel = release.Channel == AssetChannel.Unknown ? AssetChannel.Stable : release.Channel;
+			RefreshReleaseChannel();
+
+			_releaseCheckedFor = null;
+			_releaseExists = true;
+			RefreshSaveNoteState();
+			RefreshReleaseLabel(true, release.Name);
+			RefreshReleaseId(release);
+			RefreshSaveNoteAsync().Forget();
+		}
+
+		/// <summary>Text of a release in the dropdown: its version, its channel and its title.</summary>
+		private string DescribeRelease(IAssetRelease release) {
+			if (release == null)
+				return string.Empty;
+
+			var text = release.Name;
+			var channel = NormalizeChannel(release.Channel);
+
+			if (channel != AssetChannel.Stable)
+				text += $" · {ChannelName(channel)}";
+
+			var title = release.Title?.Resolve();
+
+			return string.IsNullOrEmpty(title) ? text : $"{text} — {title}";
+		}
+
+		/// <summary>
+		/// Text of the button: the name of the release about to be published — its version, or the name the
+		/// panel read — saying whether it already exists (<paramref name="existing"/> left <c>null</c> until
+		/// the panel checked).
+		/// </summary>
+		private void RefreshReleaseLabel(bool? existing, string name = null) {
+			if (_releaseField == null)
+				return;
+
+			var text = string.IsNullOrEmpty(name)
+				? _source.Release.ToString()
+				: name;
+
+			_releaseField.Text = existing == false
+				? AssetLocalization.Text("assets.publisher.release.new", text)
+				: text;
+		}
+
+		/// <summary>
+		/// Identifier of the release the form read: read-only once it exists. A new release is the only one that
+		/// can be given an id — the node auto-assigns the next free number when the field stays empty, which
+		/// the placeholder shows.
+		/// </summary>
+		private void RefreshReleaseId(IAssetRelease release) {
+			if (_releaseId == null)
+				return;
+
+			var draft = release == null;
+
+			_releaseId.isReadOnly = !draft;
+			_releaseId.EnableInClassList("readonly", !draft);
+			_releaseId.textEdition.placeholder = draft
+				? _source.Release.ToString()
+				: string.Empty;
+			_releaseId.SetValueWithoutNotify(draft ? _source.ReleaseId ?? string.Empty : release.Id.ToString());
+		}
+
+		/// <summary>
+		/// Applies the typed name, title, note and channel to the release of the current version. The name may
+		/// have been renamed (and normalised by the node), so the form and the dropdown are refreshed from what
+		/// was saved, and the existence check restarts (it is keyed on the asset and version only).
+		/// <para>
+		/// It never creates the release: the publish does (<c>AssetPublisher.Publish</c> calls
+		/// <c>CreateRelease</c> with these very fields), so the button stays off until then.
+		/// </para>
+		/// </summary>
+		private async UniTask SaveReleaseAsync() {
+			var saved = await _source.SaveReleaseAsync(
+				_releaseTitle?.value ?? _source.ReleaseTitle,
+				_releaseNote?.value ?? string.Empty,
+				_source.ReleaseChannel
+			);
+
+			if (saved) {
+				_releaseCheckedFor = null;
+				_releaseName?.SetValueWithoutNotify(_source.ReleaseName);
+				RefreshReleaseLabel(true, _source.CurrentReleaseName);
+			} else {
+				Logger.OpenDialog(
+					AssetLocalization.Text("assets.publisher.release"),
+					AssetLocalization.Text("assets.publisher.release.missing", _source.Release),
+					AssetLocalization.Text("assets.common.ok")
 				);
 			}
 
@@ -698,15 +1052,31 @@ namespace Nox.Assets.Editor {
 		}
 
 		/// <summary>
-		/// Enables « Save » only when the release of the current version exists: before that, the
-		/// changelog is written by the publish itself.
+		/// « Save » only patches the metadata of a release that exists: a new release is created by the publish,
+		/// so the button stays off and a note explains it instead (see « release pending »).
+		/// </summary>
+		private void RefreshSaveNoteState() {
+			if (_saveNote == null)
+				return;
+
+			_saveNote.SetEnabled(_releaseExists);
+
+			if (_releaseHint == null)
+				return;
+
+			_releaseHint.LangArgs = new object[] { _source.CurrentReleaseName };
+			_releaseHint.style.display = _releaseExists ? DisplayStyle.None : DisplayStyle.Flex;
+		}
+
+		/// <summary>
+		/// Checks once per (asset, version) whether the release exists — « Save » becomes « Create » until it
+		/// does — and refreshes what the form shows about it.
 		/// </summary>
 		private async UniTask RefreshSaveNoteAsync() {
 			if (_saveNote == null)
 				return;
 
-			// One check per (asset, version): the publisher refreshes itself several times per open.
-			var key = $"{_source.Server}:{_source.AssetRef}:{_source.Version}";
+			var key = $"{_source.Server}:{_source.AssetRef}:{_source.CurrentReleaseName}";
 
 			if (key == _releaseCheckedFor)
 				return;
@@ -715,52 +1085,23 @@ namespace Nox.Assets.Editor {
 
 			var release = await _source.FetchCurrentReleaseAsync();
 
-			if (key == _releaseCheckedFor)
-				_saveNote.SetEnabled(release != null);
-		}
-
-		/// <summary>Lists the releases the asset already carries, newest first.</summary>
-		private async UniTask LoadReleasesAsync() {
-			if (_releases == null)
+			if (key != _releaseCheckedFor)
 				return;
 
-			_releases.Clear();
-			_releases.Add(new Label($"Reading releases of v{_source.Version}...") { style = { opacity = 0.7f } });
+			_releaseExists = release != null;
 
-			var releases = await _source.FetchReleasesAsync(_source.Version);
+			// The list of the dropdown does not always carry the id: the release read here does, and it is
+			// what the publish has to target.
+			if (release != null) {
+				_selectedRelease = release;
 
-			_releases.Clear();
-
-			if (releases.Length == 0) {
-				_releases.Add(AssetLocalization.Label("assets.publisher.release.none"));
-				return;
+				if (_source.Release == 0 && release.Id != 0)
+					_source.Release = release.Id;
 			}
 
-			foreach (var release in releases) {
-				var row = new VisualElement {
-					style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, marginBottom = 4 }
-			};
-
-				row.Add(new Label($"v{release.Name}") { style = { minWidth = 60 } });
-				row.Add(new Label(release.Status?.Status.ToString() ?? "-") { style = { minWidth = 90, opacity = 0.7f } });
-				row.Add(new Label($"{release.Files?.Length ?? 0} file(s)") { style = { flexGrow = 1, opacity = 0.7f } });
-
-				var use = AssetLocalization.Button(() => {
-					if (ushort.TryParse(release.Name, out var version)) {
-						_source.Version = version;
-						_version.SetValueWithoutNotify(version);
-					}
-
-					var note = release.Changelog?.Resolve() ?? string.Empty;
-					_source.ReleaseNote = note;
-					_releaseNote.SetValueWithoutNotify(note);
-				}, "assets.common.use");
-
-				use.AddToClassList("large");
-				row.Add(use);
-
-				_releases.Add(row);
-			}
+			RefreshSaveNoteState();
+			RefreshReleaseLabel(_releaseExists, release?.Name);
+			RefreshReleaseId(release);
 		}
 
 		private async UniTask PublishAsync() {
@@ -769,46 +1110,52 @@ namespace Nox.Assets.Editor {
 
 			_publishing = true;
 			_publish.SetEnabled(false);
-			_result.style.display            = DisplayStyle.None;
+			_resultContainer.style.display = DisplayStyle.None;
 			_progressContainer.style.display = DisplayStyle.Flex;
-			_progress.value                  = 0;
-			_status.text                     = "Preparing...";
+			_progress.value = 0;
+			_status.text = AssetLocalization.Text("assets.builder.preparing");
 
 			try {
 				var result = await AssetPublisher.Publish(new AssetPublishRequest {
-					Server            = _source.Server,
-					Endpoint          = _source.Endpoint,
-					Asset             = _source.AssetRef,
-					Version           = _source.Version,
-					ReleaseNote       = _source.ReleaseNote,
-					Engine            = EngineExtensions.CurrentEngine,
-					Platforms         = _platforms.value,
-					Builder           = _source.Builder,
-					Constraints       = _source.Constraints,
-					State             = _source.State,
-					AutoVersion       = AssetPublishSettings.Get(_source.Panel, "auto_version", true),
-					StrictVersion     = AssetPublishSettings.Get(_source.Panel, "strict_version", true),
-					Progress          = (progress, message) => {
+					Server = _source.Server,
+					Endpoint = _source.Endpoint,
+					Asset = _source.AssetRef,
+					Release = _source.Release != 0
+						? _source.Release
+						: _selectedRelease?.Id ?? 0,
+					ReleaseNote = _source.ReleaseNote,
+					ReleaseTitle = _source.ReleaseTitle,
+					ReleaseName = _source.CurrentReleaseName,
+					ReleaseId = _source.CurrentReleaseId,
+					Channel = _source.ReleaseChannel,
+					Engine = EngineExtensions.CurrentEngine,
+					Platforms = _platforms.value,
+					Builder = _source.Builder,
+					Constraints = _source.Constraints,
+					State = _source.State,
+					AutoVersion = AssetPublishSettings.Get(_source.Panel, "auto_version", false),
+					StrictVersion = AssetPublishSettings.Get(_source.Panel, "strict_version", false),
+					Progress = (progress, message) => {
 						_progress.value = Mathf.Clamp01(progress) * 100f;
-						_status.text    = message;
+						_status.text = message;
 					},
-					Status            = message => {
+					Status = message => {
 						if (!string.IsNullOrEmpty(message))
 							_status.text = message;
 					},
 					OnVersionResolved = version => {
-						_source.Version = version;
+						_source.Release = version;
 						_source.OnVersionResolved(version);
-						_version.SetValueWithoutNotify(version);
+						RefreshReleaseLabel(true);
 					}
 				});
 
-				_status.text    = result.Message;
+				_status.text = result.Message;
 				_progress.value = result.Success ? 100 : 0;
 
-				_result.text          = result.Message;
-				_result.style.color   = result.Success ? new Color(0.4f, 0.9f, 0.4f) : new Color(0.95f, 0.4f, 0.4f);
-				_result.style.display = DisplayStyle.Flex;
+				_progressContainer.style.display = DisplayStyle.None;
+
+				ShowResult(result.Success, result.Message);
 
 				if (result.Success) {
 					_source.OnPublished(result);
@@ -816,11 +1163,26 @@ namespace Nox.Assets.Editor {
 				}
 			} catch (Exception ex) {
 				Logger.LogError(new Exception("Publish failed", ex), tag: LogTag);
-				_status.text = $"Publish failed: {ex.Message}";
+
+				_progressContainer.style.display = DisplayStyle.None;
+
+				ShowResult(false, AssetLocalization.Text("assets.publisher.publish_failed", ex.Message));
 			} finally {
 				_publishing = false;
 				_publish.SetEnabled(_source.Attached != null && AssetNotificationHelper.Allowed);
 			}
+		}
+
+		/// <summary>
+		/// Shows the outcome sheet: the heading is the keyword of the result (green or red), the message
+		/// under it keeps the normal text colour.
+		/// </summary>
+		private void ShowResult(bool success, string message) {
+			_resultSuccess.style.display = success ? DisplayStyle.Flex : DisplayStyle.None;
+			_resultFailed.style.display = success ? DisplayStyle.None : DisplayStyle.Flex;
+			_result.text = message;
+
+			_resultContainer.style.display = DisplayStyle.Flex;
 		}
 	}
 }

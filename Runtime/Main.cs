@@ -5,6 +5,7 @@ using Cysharp.Threading.Tasks;
 using Nox.Assets.Runtime.Caching;
 using Nox.CCK.Mods.Cores;
 using Nox.CCK.Mods.Initializers;
+using Nox.CCK.Language;
 using Nox.CCK.Network;
 using Nox.CCK.Network.Assets;
 using Nox.CCK.Utils;
@@ -31,6 +32,7 @@ namespace Nox.Assets.Runtime {
 
 		private IMainModCoreAPI _core;
 		private CacheManager    _cache;
+		private LanguagePack    _lang;
 
 		private readonly Dictionary<string, CachedConfig> _configs = new();
 
@@ -43,20 +45,32 @@ namespace Nox.Assets.Runtime {
 			=> _cache;
 
 		internal INetworkAPI NetworkAPI
-			=> _core?.ModAPI.GetMod("network")?.GetInstance<INetworkAPI>();
+			=> _core?.ModAPI
+				.GetMod("network")
+				?.GetInstance<INetworkAPI>();
 
 		internal IAssetsAPI AssetsAPI
-			=> _core?.ModAPI.GetSelf()?.GetInstance<IAssetsAPI>();
+			=> _core?.ModAPI
+				.GetSelf()
+				?.GetInstance<IAssetsAPI>();
+
+		internal IAssetEventsAPI EventsAPI
+			=> _core?.ModAPI
+				.GetSelf()
+				?.GetInstance<IAssetEventsAPI>();
 
 		public void OnInitializeMain(IMainModCoreAPI api) {
 			_core  = api;
 			_cache = new CacheManager();
 			Instance = this;
 
-			Logger.LogDebug($"Shared asset cache ready (root: {CacheManager.Root}).", tag: LogTag);
+			_lang = api.AssetAPI.GetAsset<LanguagePack>("lang.asset");
+			LanguageManager.AddPack(_lang);
 		}
 
 		public void OnDisposeMain() {
+			LanguageManager.RemovePack(_lang);
+			_lang = null;
 			_cache?.Dispose();
 			_cache = null;
 			_configs.Clear();
@@ -236,33 +250,21 @@ namespace Nox.Assets.Runtime {
 			}
 
 			var assetRef = AssetReference(identifier);
-			var version  = GetVersion(identifier);
+			var release  = identifier.GetRelease();
 
-			var release = version == ushort.MinValue
+			var result = AssetIdentifierExtensions.IsPreferredVersion(release)
 				? await assets.FetchPreferredRelease(identifier.Server, endpoint, assetRef, token)
-				: await assets.FetchRelease(identifier.Server, endpoint, assetRef, version.ToString(), false, token);
+				: await assets.FetchRelease(identifier.Server, endpoint, assetRef, release, false, token);
 
-			if (release == null)
-				Logger.LogWarning($"No release found for {identifier} (version {version}).", tag: LogTag);
+			if (result == null)
+				Logger.LogWarning($"No release found for {identifier} (release {release}).", tag: LogTag);
 
-			return release;
+			return result;
 		}
 
 		/// <summary>Reference used by the asset routes: the numeric id when there is one, else the name.</summary>
 		private static string AssetReference(Identifier identifier)
 			=> identifier.Id is uint id && id > 0 ? id.ToString() : identifier.StringId;
-
-		/// <summary>
-		/// Version pinned by the identifier (<c>?v=</c>), or <see cref="ushort.MinValue"/> when the
-		/// release the asset points at should be resolved (<c>auto</c>).
-		/// </summary>
-		private static ushort GetVersion(Identifier identifier)
-			=> identifier.Query != null
-				&& identifier.Query.TryGetValue("v", out var values)
-				&& values is { Length: > 0 }
-				&& ushort.TryParse(values[0], out var version)
-					? version
-					: ushort.MinValue;
 
 		private readonly struct CachedConfig {
 			public readonly InstanceConfig Config;

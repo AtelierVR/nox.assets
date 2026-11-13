@@ -31,12 +31,20 @@ MonoBehaviour:
       value: "Detect"
     - key: assets.common.use
       value: "Use"
+    - key: assets.common.ok
+      value: "Ok"
+    - key: assets.common.error
+      value: "Error"
     - key: assets.publisher.attach
       value: "Attach {0}"
     - key: assets.publisher.server
       value: "Server"
     - key: assets.publisher.id
       value: "Id"
+    - key: assets.publisher.server.placeholder
+      value: "(auto-filled)"
+    - key: assets.publisher.id.placeholder
+      value: "(auto-generate)"
     - key: assets.publisher.name
       value: "Name"
     - key: assets.publisher.description
@@ -57,6 +65,16 @@ MonoBehaviour:
       value: "Strict version checking"
     - key: assets.publisher.changelog
       value: "Changelog"
+    - key: assets.publisher.release.title
+      value: "Title"
+    - key: assets.publisher.release.channel
+      value: "Channel"
+    - key: assets.publisher.channel.stable
+      value: "Stable"
+    - key: assets.publisher.channel.candidate
+      value: "Candidate"
+    - key: assets.publisher.channel.nightly
+      value: "Nightly"
     - key: assets.publisher.published_releases
       value: "Published releases"
     - key: assets.publisher.images
@@ -85,6 +103,16 @@ MonoBehaviour:
       value: "Failed to update the information."
     - key: assets.publisher.attach_failed
       value: "Failed to attach the {0}."
+    - key: assets.publisher.publish_failed
+      value: "Publish failed: {0}"
+    - key: assets.publisher.published
+      value: "Published"
+    - key: assets.publisher.failed
+      value: "Publish failed"
+    - key: assets.publisher.notifications
+      value: "Notifications ({0})"
+    - key: assets.publisher.notifications.empty
+      value: "Nothing to report."
     - key: assets.builder.output
       value: "Output folder"
     - key: assets.builder.build
@@ -105,6 +133,14 @@ MonoBehaviour:
       value: "Building..."
     - key: assets.builder.preparing
       value: "Preparing..."
+    - key: assets.builder.platforms.current
+      value: "Current platform ({0})"
+    - key: assets.builder.platforms.select
+      value: "Publish a {0} variant"
+    - key: assets.builder.platforms.unsupported
+      value: "{0} is not installed for this editor"
+    - key: assets.builder.platforms.footer
+      value: "Empty publishes the current platform only."
     - key: assets.images.add
       value: "Add an image"
     - key: assets.images.none
@@ -143,6 +179,44 @@ MonoBehaviour:
       value: "No {0} selected."
     - key: assets.notifications.none_found
       value: "No {0} found in the scene."
+    - key: assets.notifications.cameras
+      value: "This {1} contains {0} camera(s). At runtime they are disabled and render neither to the XR eyes nor to the desktop screen."
+    - key: assets.notifications.cameras.action.untag
+      value: "Untag Cameras"
+    - key: assets.notifications.mesh_rw
+      value: "Mesh \"{0}\" has Read/Write disabled. This may cause issues during the build."
+    - key: assets.notifications.mesh_rw.action.fix
+      value: "Enable"
+    - key: assets.notifications.mesh_lbsn
+      value: "Mesh \"{0}\" has Legacy Blend Shape Normals disabled. This may cause visual issues with blend shapes."
+    - key: assets.notifications.mesh_lbsn.action.fix
+      value: "Enable"
+    - key: assets.notifications.missing_components
+      value: "{0} missing component(s) found in this {1}. They should be removed before building."
+    - key: assets.notifications.missing_components.action.remove
+      value: "Remove All"
+    - key: assets.notifications.play_mode
+      value: "The {0} is being edited in Play Mode: changes are lost when leaving it."
+    - key: assets.notifications.connected
+      value: "Logged in as {0} ({1})."
+    - key: assets.notifications.disconnected
+      value: "You are not logged in. Log in to build and publish assets."
+    - key: assets.publisher.release.create
+      value: "Create"
+    - key: assets.publisher.release.new
+      value: "New release"
+    - key: assets.publisher.release.fetching
+      value: "Reading the published releases..."
+    - key: assets.publisher.advanced
+      value: "Advanced"
+    - key: assets.publisher.release.name
+      value: "Name"
+    - key: assets.publisher.release.id
+      value: "Id"
+    - key: assets.publisher.release.pending
+      value: "The release {0} is created by the publish: its name, id, title and note above are used then."
+    - key: assets.publisher.release.no_match
+      value: "No release matches."
   - IETF: fr-FR
     entries:
     - key: assets.common.refresh
@@ -161,12 +235,20 @@ MonoBehaviour:
       value: "Détecter"
     - key: assets.common.use
       value: "Utiliser"
+    - key: assets.common.ok
+      value: "Ok"
+    - key: assets.common.error
+      value: "Erreur"
     - key: assets.publisher.attach
       value: "Attacher {0}"
     - key: assets.publisher.server
       value: "Serveur"
     - key: assets.publisher.id
       value: "Id"
+    - key: assets.publisher.server.placeholder
+      value: "(auto-rempli)"
+    - key: assets.publisher.id.placeholder
+      value: "(auto-généré)"
     - key: assets.publisher.name
       value: "Nom"
     - key: assets.publisher.description
@@ -186,7 +268,17 @@ MonoBehaviour:
     - key: assets.publisher.strict_version
       value: "Vérification stricte de version"
     - key: assets.publisher.changelog
-      value: "Notes de version"
+      value: "Note"
+    - key: assets.publisher.release.title
+      value: "Titre"
+    - key: assets.publisher.release.channel
+      value: "Canal"
+    - key: assets.publisher.channel.stable
+      value: "Stable"
+    - key: assets.publisher.channel.candidate
+      value: "Candidate"
+    - key: assets.publisher.channel.nightly
+      value: "Nightly"
     - key: assets.publisher.published_releases
       value: "Versions publiées"
     - key: assets.publisher.images
@@ -215,6 +307,16 @@ MonoBehaviour:
       value: "Échec de la mise à jour des informations."
     - key: assets.publisher.attach_failed
       value: "Échec de l'attachement du {0}."
+    - key: assets.publisher.publish_failed
+      value: "Publication échouée : {0}"
+    - key: assets.publisher.published
+      value: "Publié"
+    - key: assets.publisher.failed
+      value: "Publication échouée"
+    - key: assets.publisher.notifications
+      value: "Notifications ({0})"
+    - key: assets.publisher.notifications.empty
+      value: "Rien à signaler."
     - key: assets.builder.output
       value: "Dossier de sortie"
     - key: assets.builder.build
@@ -235,6 +337,14 @@ MonoBehaviour:
       value: "Build en cours..."
     - key: assets.builder.preparing
       value: "Préparation..."
+    - key: assets.builder.platforms.current
+      value: "Plateforme actuelle ({0})"
+    - key: assets.builder.platforms.select
+      value: "Publier une variante {0}"
+    - key: assets.builder.platforms.unsupported
+      value: "{0} n'est pas installé pour cet éditeur"
+    - key: assets.builder.platforms.footer
+      value: "Vide ne publie que la plateforme actuelle."
     - key: assets.images.add
       value: "Ajouter une image"
     - key: assets.images.none
@@ -273,3 +383,41 @@ MonoBehaviour:
       value: "Aucun {0} sélectionné."
     - key: assets.notifications.none_found
       value: "Aucun {0} trouvé dans la scène."
+    - key: assets.notifications.cameras
+      value: "Ce {1} contient {0} caméra(s). Au runtime elles sont désactivées et ne rendent ni dans les yeux XR ni sur l'écran bureau."
+    - key: assets.notifications.cameras.action.untag
+      value: "Retirer les tags"
+    - key: assets.notifications.mesh_rw
+      value: "Le mesh \"{0}\" a Read/Write désactivé. Cela peut poser problème pendant la compilation."
+    - key: assets.notifications.mesh_rw.action.fix
+      value: "Activer"
+    - key: assets.notifications.mesh_lbsn
+      value: "Le mesh \"{0}\" a Legacy Blend Shape Normals désactivé. Cela peut créer des artefacts sur les blend shapes."
+    - key: assets.notifications.mesh_lbsn.action.fix
+      value: "Activer"
+    - key: assets.notifications.missing_components
+      value: "{0} composant(s) manquant(s) dans ce {1}. Ils doivent être retirés avant la compilation."
+    - key: assets.notifications.missing_components.action.remove
+      value: "Tout retirer"
+    - key: assets.notifications.play_mode
+      value: "Le {0} est édité en mode Play : les changements sont perdus en le quittant."
+    - key: assets.notifications.connected
+      value: "Connecté en tant que {0} ({1})."
+    - key: assets.notifications.disconnected
+      value: "Vous n'êtes pas connecté. Connectez-vous pour compiler et publier des assets."
+    - key: assets.publisher.release.create
+      value: "Créer"
+    - key: assets.publisher.release.new
+      value: "Nouvelle version"
+    - key: assets.publisher.release.fetching
+      value: "Lecture des versions publiées..."
+    - key: assets.publisher.advanced
+      value: "Avancé"
+    - key: assets.publisher.release.name
+      value: "Nom"
+    - key: assets.publisher.release.id
+      value: "Id"
+    - key: assets.publisher.release.pending
+      value: "La version « {0} » sera créée lors de la publication : son nom, son id, son titre et sa note ci-dessus seront utilisés à ce moment-là."
+    - key: assets.publisher.release.no_match
+      value: "Aucune version ne correspond."

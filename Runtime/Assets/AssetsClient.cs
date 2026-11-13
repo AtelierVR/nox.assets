@@ -9,31 +9,70 @@ using Nox.CCK.Mods.Initializers;
 using Nox.CCK.Network;
 using Nox.CCK.Network.Assets;
 using Nox.CCK.Utils;
+using Nox.Assets.Runtime.Events;
 using Nox.Network.Assets;
+using Nox.Servers;
+using UnityEngine.Events;
 using UnityEngine.Networking;
 using Logger = Nox.CCK.Utils.Logger;
 
 namespace Nox.Assets.Runtime.Assets {
 	/// <summary>
 	/// Generic client for the Nox asset pipeline. One instance drives every asset type
-	/// (<c>avatar</c>, <c>world</c>, <c>mod</c>, <c>prop</c>, …): the routes only differ by the
+	/// (<c>avatar</c>, <c>world</c>, <c>mod</c>, <c>prop</c>, ...): the routes only differ by the
 	/// <see cref="AssetEndpoint"/> and the downloaded files all share <see cref="AssetCache"/>.
 	/// Exposed to other mods as <see cref="IAssetsAPI"/> through the <c>network</c> mod.
 	/// </summary>
-	public class AssetsClient : IMainModInitializer, IAssetsAPI {
-		public const string LogTag = "AssetsClient";
+	public class AssetsClient : IMainModInitializer, IAssetsAPI, IAssetEventsAPI {
+		public const string LOG_TAG = "AssetsClient";
 
 		private AssetCache _cache;
+		private AssetEvents _events;
+		private IMainModCoreAPI _core;
 
 		public IAssetCache Cache
 			=> _cache;
 
+		private AssetEvents Events
+			=> _events ??= new AssetEvents(
+				() => _core?.ModAPI
+					.GetMod("servers")
+					?.GetInstance<IServerEventsAPI>()
+			);
+
+		public UnityEvent<IAssetEvent> OnEvent
+			=> Events.OnEvent;
+
+		public IReadOnlyCollection<string> Watched
+			=> _events == null
+				? Array.Empty<string>()
+				: _events.Watched;
+
+		public void Watch(string type)
+			=> Events.Watch(type);
+
+		public void Unwatch(string type)
+			=> _events?.Unwatch(type);
+
+		public UniTask<IAssetFile> WaitFile(
+			string type,
+			uint fileId,
+			string fileName,
+			TimeSpan timeout,
+			CancellationToken token = default
+		)
+			=> Events.WaitFile(type, fileId, fileName, timeout, token);
+
 		public void OnInitializeMain(IMainModCoreAPI api) {
+			_core = api;
 			_cache = new AssetCache();
-			Logger.LogDebug($"Asset pipeline ready (cache: {_cache.Root})", tag: LogTag);
+			Logger.LogDebug($"Asset pipeline ready (cache: {_cache.Root})", tag: LOG_TAG);
 		}
 
 		public void OnDisposeMain() {
+			_events?.Dispose();
+			_events = null;
+			_core = null;
 			_cache?.Dispose();
 			_cache = null;
 		}
@@ -48,14 +87,14 @@ namespace Nox.Assets.Runtime.Assets {
 			var address = ResolveServer(server);
 
 			if (string.IsNullOrEmpty(address)) {
-				Logger.LogError($"No server address available for {method} {path}.", tag: LogTag);
+				Logger.LogError($"No server address available for {method} {path}.", tag: LOG_TAG);
 				return null;
 			}
 
 			var request = await RequestNode.To(address, path, method) as Request;
 
 			if (request == null)
-				Logger.LogError($"Could not resolve the gateway of {address} for {method} {path}.", tag: LogTag);
+				Logger.LogError($"Could not resolve the gateway of {address} for {method} {path}.", tag: LOG_TAG);
 
 			return request;
 		}
@@ -78,7 +117,7 @@ namespace Nox.Assets.Runtime.Assets {
 			if (response != null && response.HasError()) {
 				Logger.LogError(
 					$"{operation} failed: {response.Error.Message} ({response.Error.Code}/{response.Error.Status}).",
-					tag: LogTag
+					tag: LOG_TAG
 				);
 				return default;
 			}
@@ -90,13 +129,13 @@ namespace Nox.Assets.Runtime.Assets {
 					$"{operation} failed with status {request.responseCode}"
 					+ (string.IsNullOrEmpty(request.error) ? string.Empty : $" ({request.error})")
 					+ ".",
-					tag: LogTag
+					tag: LOG_TAG
 				);
 				return default;
 			}
 
 			if (failure != null) {
-				Logger.LogError(failure, tag: LogTag);
+				Logger.LogError(failure, tag: LOG_TAG);
 				return default;
 			}
 
@@ -169,13 +208,13 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) where TResponse : IAssetSearchResponse {
 			if (!endpoint.IsValid) {
-				Logger.LogError($"Invalid asset endpoint '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Invalid asset endpoint '{endpoint}'.", tag: LOG_TAG);
 				return default;
 			}
 
 			var address = ResolveServer(server);
-			var search  = AssetSearchRequest.From(request);
-			var path    = AssetRoutes.Collection(endpoint) + search.QueryString;
+			var search = AssetSearchRequest.From(request);
+			var path = AssetRoutes.Collection(endpoint) + search.QueryString;
 
 			var response = await Get<TResponse>(server, path, $"GET {path}", token);
 
@@ -187,7 +226,7 @@ namespace Nox.Assets.Runtime.Assets {
 					AttachServer(item, address);
 
 			if (response is IAssetSearchNavigator navigable) {
-				navigable.Request   = search;
+				navigable.Request = search;
 				navigable.Navigator = (next, nextToken) => Search(server, endpoint, next, nextToken);
 			}
 
@@ -211,11 +250,11 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) where TAsset : IAsset {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset)) {
-				Logger.LogError($"Invalid asset reference '{asset}' for '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Invalid asset reference '{asset}' for '{endpoint}'.", tag: LOG_TAG);
 				return default;
 			}
 
-			var path   = AssetRoutes.Asset(endpoint, asset) + (full ? "?full=1" : string.Empty);
+			var path = AssetRoutes.Asset(endpoint, asset) + (full ? "?full=1" : string.Empty);
 			var result = await Get<TAsset>(server, path, $"GET {path}", token);
 
 			if (result != null)
@@ -233,12 +272,69 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || string.IsNullOrEmpty(release)) {
-				Logger.LogError($"Invalid release reference '{asset}/{release}' for '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Invalid release reference '{asset}/{release}' for '{endpoint}'.", tag: LOG_TAG);
 				return null;
 			}
 
 			var path = AssetRoutes.Release(endpoint, asset, release) + (full ? "?full=1" : string.Empty);
 			return await Get<AssetRelease>(server, path, $"GET {path}", token);
+		}
+
+		public UniTask<IAssetRelease> FetchRelease(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			uint release,
+			bool full = false,
+			CancellationToken token = default
+		) => FetchRelease(server, endpoint, asset, release.ToString(), full, token);
+
+		public async UniTask<IAssetRelease[]> FetchReleases(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			string query = null,
+			string[] statuses = null,
+			CancellationToken token = default
+		) {
+			if (!endpoint.IsValid || string.IsNullOrEmpty(asset)) {
+				Logger.LogError($"Invalid asset reference '{asset}' for '{endpoint}'.", tag: LOG_TAG);
+				return null;
+			}
+
+			// Paged route: only completed releases are listed unless `status` asks for more, hence `status=all`
+			// from the callers that manage releases (a queued one comes from an interrupted publish).
+			const uint limit = 100;
+			var releases = new List<IAssetRelease>();
+			var offset = 0u;
+			var filter = string.Empty;
+
+			foreach (var status in statuses ?? Array.Empty<string>())
+				if (!string.IsNullOrEmpty(status))
+					filter += $"&status={status}";
+
+			if (!string.IsNullOrEmpty(query))
+				filter += $"&query={UnityWebRequest.EscapeURL(query)}";
+
+			while (true) {
+				var path = AssetRoutes.Releases(endpoint, asset) + $"?limit={limit}&offset={offset}{filter}";
+				var page = await Get<AssetReleaseSearchResponse>(server, path, $"GET {path}", token);
+
+				if (page == null)
+					return releases.Count > 0 ? releases.ToArray() : null;
+
+				if (page.Items is not { Length: > 0 })
+					break;
+
+				releases.AddRange(page.Items);
+
+				if (releases.Count >= page.Total)
+					break;
+
+				offset += (uint)page.Items.Length;
+			}
+
+			return releases.ToArray();
 		}
 
 		public async UniTask<IAssetRelease> FetchPreferredRelease(
@@ -247,7 +343,7 @@ namespace Nox.Assets.Runtime.Assets {
 			string asset,
 			CancellationToken token = default
 		) {
-			var fetched    = await Fetch(server, endpoint, asset, true, token);
+			var fetched = await Fetch(server, endpoint, asset, true, token);
 			var preference = fetched?.Release;
 			// With ?full=1 the API sends { auto, value }: value is the release the client should
 			// use (the pinned one, or the latest while auto is true). The older resolved field is
@@ -259,7 +355,7 @@ namespace Nox.Assets.Runtime.Assets {
 					: preference.Resolved;
 
 			if (release <= 0) {
-				Logger.LogWarning($"Asset '{asset}' has no resolved release.", tag: LogTag);
+				Logger.LogWarning($"Asset '{asset}' has no resolved release.", tag: LOG_TAG);
 				return null;
 			}
 
@@ -276,13 +372,22 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || string.IsNullOrEmpty(release) || string.IsNullOrEmpty(file)) {
-				Logger.LogError($"Invalid file reference '{asset}/{release}/{file}' for '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Invalid file reference '{asset}/{release}/{file}' for '{endpoint}'.", tag: LOG_TAG);
 				return null;
 			}
 
 			var path = AssetRoutes.FileStatus(endpoint, asset, release, file);
 			return await Get<AssetFile>(server, path, $"GET {path}", token);
 		}
+
+		public UniTask<IAssetFile> FetchFile(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			uint release,
+			string file,
+			CancellationToken token = default
+		) => FetchFile(server, endpoint, asset, release.ToString(), file, token);
 
 		public async UniTask<IAssetFile[]> FetchFiles(
 			string server,
@@ -292,13 +397,13 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || string.IsNullOrEmpty(release)) {
-				Logger.LogError($"Invalid release reference '{asset}/{release}' for '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Invalid release reference '{asset}/{release}' for '{endpoint}'.", tag: LOG_TAG);
 				return null;
 			}
 
 			// A release never embeds its files: they are paged, so walk the pages until `total`.
 			const uint limit = 100;
-			var files  = new List<IAssetFile>();
+			var files = new List<IAssetFile>();
 			var offset = 0u;
 
 			while (true) {
@@ -322,6 +427,14 @@ namespace Nox.Assets.Runtime.Assets {
 			return files.ToArray();
 		}
 
+		public UniTask<IAssetFile[]> FetchFiles(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			uint release,
+			CancellationToken token = default
+		) => FetchFiles(server, endpoint, asset, release.ToString(), token);
+
 		public async UniTask<IAssetUploadRules> FetchRules(
 			string server,
 			AssetEndpoint endpoint,
@@ -331,7 +444,7 @@ namespace Nox.Assets.Runtime.Assets {
 			var config = await Get<InstanceConfig>(server, path, $"GET {path}", token);
 
 			if (config == null) {
-				Logger.LogWarning("Could not read the instance config; the upload rules are unknown.", tag: LogTag);
+				Logger.LogWarning("Could not read the instance config; the upload rules are unknown.", tag: LOG_TAG);
 				return null;
 			}
 
@@ -357,11 +470,11 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) where TAsset : IAsset {
 			if (!endpoint.IsValid || request == null) {
-				Logger.LogError($"Cannot create an asset on '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Cannot create an asset on '{endpoint}'.", tag: LOG_TAG);
 				return default;
 			}
 
-			var path   = AssetRoutes.Collection(endpoint);
+			var path = AssetRoutes.Collection(endpoint);
 			var result = await Send<TAsset>(server, path, RequestExtension.Method.PUT, request, $"PUT {path}", token);
 
 			if (result != null)
@@ -387,11 +500,11 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) where TAsset : IAsset {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || request == null) {
-				Logger.LogError($"Cannot update asset '{asset}' on '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Cannot update asset '{asset}' on '{endpoint}'.", tag: LOG_TAG);
 				return default;
 			}
 
-			var path   = AssetRoutes.Asset(endpoint, asset);
+			var path = AssetRoutes.Asset(endpoint, asset);
 			var result = await Send<TAsset>(server, path, RequestExtension.Method.PATCH, request, $"PATCH {path}", token);
 
 			if (result != null)
@@ -407,7 +520,7 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset)) {
-				Logger.LogError($"Cannot delete asset '{asset}' on '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Cannot delete asset '{asset}' on '{endpoint}'.", tag: LOG_TAG);
 				return UniTask.FromResult(false);
 			}
 
@@ -422,7 +535,7 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || request == null) {
-				Logger.LogError($"Cannot create a release on '{endpoint}/{asset}'.", tag: LogTag);
+				Logger.LogError($"Cannot create a release on '{endpoint}/{asset}'.", tag: LOG_TAG);
 				return null;
 			}
 
@@ -439,7 +552,7 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || string.IsNullOrEmpty(release) || request == null) {
-				Logger.LogError($"Cannot update release '{asset}/{release}' on '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Cannot update release '{asset}/{release}' on '{endpoint}'.", tag: LOG_TAG);
 				return null;
 			}
 
@@ -455,7 +568,7 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || string.IsNullOrEmpty(release)) {
-				Logger.LogError($"Cannot delete release '{asset}/{release}' on '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Cannot delete release '{asset}/{release}' on '{endpoint}'.", tag: LOG_TAG);
 				return UniTask.FromResult(false);
 			}
 
@@ -471,7 +584,7 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || string.IsNullOrEmpty(release)) {
-				Logger.LogError($"Cannot reserve a file on '{endpoint}/{asset}/{release}'.", tag: LogTag);
+				Logger.LogError($"Cannot reserve a file on '{endpoint}/{asset}/{release}'.", tag: LOG_TAG);
 				return null;
 			}
 
@@ -496,28 +609,28 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (slot == null || string.IsNullOrEmpty(slot.Url)) {
-				Logger.LogError("Cannot upload: the reserved slot has no upload URL.", tag: LogTag);
+				Logger.LogError("Cannot upload: the reserved slot has no upload URL.", tag: LOG_TAG);
 				return null;
 			}
 
 			if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) {
-				Logger.LogError($"Cannot upload '{filePath}': file not found.", tag: LogTag);
+				Logger.LogError($"Cannot upload '{filePath}': file not found.", tag: LOG_TAG);
 				return null;
 			}
 
 			var settings = AssetUploadOptions.From(options);
-			var address  = ResolveServer(server);
-			var request  = await RequestNode.ToUrl(address, slot.Url, RequestExtension.Method.PUT) as Request;
+			var address = ResolveServer(server);
+			var request = await RequestNode.ToUrl(address, slot.Url, RequestExtension.Method.PUT) as Request;
 
 			if (request == null) {
-				Logger.LogError($"Could not create the upload request for '{slot.Url}'.", tag: LogTag);
+				Logger.LogError($"Could not create the upload request for '{slot.Url}'.", tag: LOG_TAG);
 				return null;
 			}
 
 			var length = new FileInfo(filePath).Length;
 
 			if (settings.Length > 0 && settings.Length != length)
-				Logger.LogWarning($"Declared length ({settings.Length}) differs from '{filePath}' ({length} bytes).", tag: LogTag);
+				Logger.LogWarning($"Declared length ({settings.Length}) differs from '{filePath}' ({length} bytes).", tag: LOG_TAG);
 
 			var hash = AssetHash.Has(settings.Hash)
 				? settings.Hash
@@ -526,7 +639,7 @@ namespace Nox.Assets.Runtime.Assets {
 					cancellationToken: token
 				);
 
-			request.uploadHandler   = new UploadHandlerFile(filePath);
+			request.uploadHandler = new UploadHandlerFile(filePath);
 			request.downloadHandler = new DownloadHandlerBuffer();
 			// A hash without an algorithm is sent as the pipeline default (sha256).
 			request.SetRequestHeader("Content-Hash", Hashing.Format(hash.Type, hash.Hex));
@@ -560,12 +673,12 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) {
-				Logger.LogError($"Cannot upload '{filePath}': file not found.", tag: LogTag);
+				Logger.LogError($"Cannot upload '{filePath}': file not found.", tag: LOG_TAG);
 				return null;
 			}
 
 			var settings = AssetUploadOptions.From(options);
-			var slot     = AssetFileReservation.From(reservation);
+			var slot = AssetFileReservation.From(reservation);
 
 			if (string.IsNullOrEmpty(slot.Name))
 				slot.Name = Path.GetFileName(filePath);
@@ -581,6 +694,18 @@ namespace Nox.Assets.Runtime.Assets {
 			return await UploadFile(server, endpoint, reserved, filePath, settings, progress, token);
 		}
 
+		public UniTask<IAssetFile> Upload(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			uint release,
+			string filePath,
+			IAssetFileReservation reservation = null,
+			IAssetUploadOptions options = null,
+			Action<float, ulong> progress = null,
+			CancellationToken token = default
+		) => Upload(server, endpoint, asset, release.ToString(), filePath, reservation, options, progress, token);
+
 		public UniTask<bool> DeleteFile(
 			string server,
 			AssetEndpoint endpoint,
@@ -590,12 +715,30 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || string.IsNullOrEmpty(release) || string.IsNullOrEmpty(file)) {
-				Logger.LogError($"Cannot delete file '{asset}/{release}/{file}' on '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Cannot delete file '{asset}/{release}/{file}' on '{endpoint}'.", tag: LOG_TAG);
 				return UniTask.FromResult(false);
 			}
 
 			return Remove(server, AssetRoutes.File(endpoint, asset, release, file), token);
 		}
+
+		public UniTask<bool> DeleteFile(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			uint release,
+			string file,
+			CancellationToken token = default
+		) => DeleteFile(server, endpoint, asset, release.ToString(), file, token);
+
+		public UniTask<IAssetRelease> UpdateRelease(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			uint release,
+			IAssetReleaseRequest request,
+			CancellationToken token = default
+		) => UpdateRelease(server, endpoint, asset, release.ToString(), request, token);
 
 		#endregion
 
@@ -611,22 +754,22 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || string.IsNullOrEmpty(release) || string.IsNullOrEmpty(file)) {
-				Logger.LogError($"Cannot download '{asset}/{release}/{file}' from '{endpoint}'.", tag: LogTag);
+				Logger.LogError($"Cannot download '{asset}/{release}/{file}' from '{endpoint}'.", tag: LOG_TAG);
 				return null;
 			}
 
-			var address  = ResolveServer(server);
+			var address = ResolveServer(server);
 			var deadline = DateTime.UtcNow + AnalysisTimeout;
-			var slot     = await FetchFile(server, endpoint, asset, release, file, token);
-			var state    = slot?.Status?.Status ?? AssetState.Unknown;
+			var slot = await FetchFile(server, endpoint, asset, release, file, token);
+			var state = slot?.Status?.Status ?? AssetState.Unknown;
 
 			// The download route only serves analyzed files: a file still being analyzed (fresh
 			// upload, or re-analysis of a file analyzed by an older analyzer version) answers a
 			// 409 ANALYSIS_PENDING. Poll its status until it settles, then read the slot again
 			// (its url and hashes are only final once completed).
 			if (state is AssetState.Queued or AssetState.Processing) {
-				Logger.Log($"'{asset}/{release}/{file}' is being analyzed ({state}), waiting for it…", tag: LogTag);
-				slot  = await WaitForAnalysis(server, endpoint, asset, release, file, deadline, token);
+				Logger.Log($"'{asset}/{release}/{file}' is being analyzed ({state}), waiting for it...", tag: LOG_TAG);
+				slot = await WaitForAnalysis(server, endpoint, asset, release, file, deadline, token);
 				state = slot?.Status?.Status ?? AssetState.Unknown;
 			}
 
@@ -637,7 +780,7 @@ namespace Nox.Assets.Runtime.Assets {
 				Logger.LogError(
 					$"Cannot download '{asset}/{release}/{file}': the file is '{state}'"
 					+ " (only completed files are downloadable).",
-					tag: LogTag
+					tag: LOG_TAG
 				);
 				return null;
 			}
@@ -648,12 +791,12 @@ namespace Nox.Assets.Runtime.Assets {
 				return Cache.PathFor(hash);
 
 			var gateway = string.IsNullOrEmpty(address) ? null : await NodeDiscover.GetGateway(address);
-			var url     = AssetRoutes.File(endpoint, asset, release, file);
-			var target  = string.IsNullOrEmpty(gateway) ? url : RequestExtension.MergeUrl(gateway, url);
+			var url = AssetRoutes.File(endpoint, asset, release, file);
+			var target = string.IsNullOrEmpty(gateway) ? url : RequestExtension.MergeUrl(gateway, url);
 
 			while (true) {
 				var download = Cache.Download(target, hash, AuthHeaders(address), progress, token);
-				var path     = await download.Start();
+				var path = await download.Start();
 
 				if (path != null)
 					return path;
@@ -663,7 +806,7 @@ namespace Nox.Assets.Runtime.Assets {
 				// status, wait for the analysis, then retry.
 				var pending = download.StatusCode == AssetErrorCodes.AnalysisPendingStatus
 					&& string.Equals(
-						download.ErrorCode, 
+						download.ErrorCode,
 						AssetErrorCodes.AnalysisPending,
 						StringComparison.OrdinalIgnoreCase
 					);
@@ -671,15 +814,15 @@ namespace Nox.Assets.Runtime.Assets {
 				if (!pending)
 					return null;
 
-				Logger.Log($"'{asset}/{release}/{file}' is still being analyzed, waiting for it…", tag: LogTag);
+				Logger.Log($"'{asset}/{release}/{file}' is still being analyzed, waiting for it...", tag: LOG_TAG);
 
 				slot = await WaitForAnalysis(server, endpoint, asset, release, file, deadline, token);
 
 				if (slot?.Status?.Status != AssetState.Completed)
 					return null;
 
-				hash = slot.Hashs is { Length: > 0 } 
-					? slot.Hashs[0] 
+				hash = slot.Hashs is { Length: > 0 }
+					? slot.Hashs[0]
 					: hash;
 
 				if (AssetHash.Has(hash) && Cache.Has(hash))
@@ -699,7 +842,7 @@ namespace Nox.Assets.Runtime.Assets {
 		private static readonly TimeSpan AnalysisMaxDelay = TimeSpan.FromSeconds(30);
 
 		/// <summary>
-		/// Polls the file status route (<c>GET …/files/{file}/status</c>) while the analysis runs,
+		/// Polls the file status route (<c>GET .../files/{file}/status</c>) while the analysis runs,
 		/// using the <c>refetch_at</c> announced by the API as the delay.
 		/// </summary>
 		/// <param name="deadline">Instant after which the wait is abandoned.</param>
@@ -717,44 +860,69 @@ namespace Nox.Assets.Runtime.Assets {
 			DateTime deadline,
 			CancellationToken token = default
 		) {
-			while (!token.IsCancellationRequested) {
-				var slot  = await FetchFile(server, endpoint, asset, release, file, token);
-				var state = slot?.Status?.Status ?? AssetState.Unknown;
+			var events = Events;
+			var kind = endpoint.Type;
+			var watch = events != null && !string.IsNullOrEmpty(kind);
 
-				if (state == AssetState.Completed)
-					return slot;
+			if (watch)
+				events.Watch(kind);
 
-				if (state != AssetState.Queued && state != AssetState.Processing) {
-					Logger.LogError(
-						$"The analysis of '{asset}/{release}/{file}' ended as '{state}': "
-						+ $"{slot?.Status?.Message ?? "no reason given"}.",
-						tag: LogTag
-					);
-					return null;
+			try {
+				var slot = await FetchFile(server, endpoint, asset, release, file, token);
+
+				while (!token.IsCancellationRequested) {
+					var state = slot?.Status?.Status ?? AssetState.Unknown;
+
+					if (state == AssetState.Completed)
+						return slot;
+
+					if (state != AssetState.Queued && state != AssetState.Processing) {
+						Logger.LogError(
+							$"The analysis of '{asset}/{release}/{file}' ended as '{state}': "
+							+ $"{slot?.Status?.Message ?? "no reason given"}.",
+							tag: LOG_TAG
+						);
+						return null;
+					}
+
+					if (DateTime.UtcNow >= deadline) {
+						Logger.LogWarning(
+							$"The analysis of '{asset}/{release}/{file}' is still '{state}' after "
+							+ $"{AnalysisTimeout.TotalMinutes:0} minutes, giving up.",
+							tag: LOG_TAG
+						);
+						return null;
+					}
+
+					var delay = slot.RefetchAt == default
+						? AnalysisFallbackDelay
+						: slot.RefetchAt.ToUniversalTime() - DateTime.UtcNow;
+
+					if (delay < TimeSpan.FromMilliseconds(200))
+						delay = AnalysisFallbackDelay;
+					else if (delay > AnalysisMaxDelay)
+						delay = AnalysisMaxDelay;
+
+					var pushed = watch
+						? await events.WaitFile(kind, slot.Id, slot.Name, delay, token)
+						: null;
+
+					if (pushed?.Status != null) {
+						slot = pushed;
+						continue;
+					}
+
+					if (!watch)
+						await UniTask.Delay(delay, ignoreTimeScale: true, cancellationToken: token);
+
+					slot = await FetchFile(server, endpoint, asset, release, file, token);
 				}
 
-				if (DateTime.UtcNow >= deadline) {
-					Logger.LogWarning(
-						$"The analysis of '{asset}/{release}/{file}' is still '{state}' after "
-						+ $"{AnalysisTimeout.TotalMinutes:0} minutes, giving up.",
-						tag: LogTag
-					);
-					return null;
-				}
-
-				var delay = slot.RefetchAt == default
-					? AnalysisFallbackDelay
-					: slot.RefetchAt.ToUniversalTime() - DateTime.UtcNow;
-
-				if (delay < TimeSpan.FromMilliseconds(200))
-					delay = AnalysisFallbackDelay;
-				else if (delay > AnalysisMaxDelay)
-					delay = AnalysisMaxDelay;
-
-				await UniTask.Delay(delay, ignoreTimeScale: true, cancellationToken: token);
+				return null;
+			} finally {
+				if (watch)
+					events.Unwatch(kind);
 			}
-
-			return null;
 		}
 
 		public async UniTask<string> DownloadUrl(
@@ -778,16 +946,16 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset)) {
-				Logger.LogError($"Cannot add an image to '{endpoint}/{asset}'.", tag: LogTag);
+				Logger.LogError($"Cannot add an image to '{endpoint}/{asset}'.", tag: LOG_TAG);
 				return null;
 			}
 
 			if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) {
-				Logger.LogError($"Cannot add image '{filePath}': file not found.", tag: LogTag);
+				Logger.LogError($"Cannot add image '{filePath}': file not found.", tag: LOG_TAG);
 				return null;
 			}
 
-			var path    = AssetRoutes.Images(endpoint, asset);
+			var path = AssetRoutes.Images(endpoint, asset);
 			var request = await NewRequest(server, path, RequestExtension.Method.POST);
 
 			if (request == null)
@@ -819,11 +987,11 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || index < 0) {
-				Logger.LogError($"Cannot remove image #{index} from '{endpoint}/{asset}'.", tag: LogTag);
+				Logger.LogError($"Cannot remove image #{index} from '{endpoint}/{asset}'.", tag: LOG_TAG);
 				return null;
 			}
 
-			var path    = AssetRoutes.Image(endpoint, asset, index);
+			var path = AssetRoutes.Image(endpoint, asset, index);
 			var request = await NewRequest(server, path, RequestExtension.Method.DELETE);
 
 			if (request == null)
@@ -840,13 +1008,13 @@ namespace Nox.Assets.Runtime.Assets {
 
 		private static string ImageMime(string filePath)
 			=> Path.GetExtension(filePath)?.ToLowerInvariant() switch {
-				".png"  => "image/png",
-				".jpg"  => "image/jpeg",
+				".png" => "image/png",
+				".jpg" => "image/jpeg",
 				".jpeg" => "image/jpeg",
-				".gif"  => "image/gif",
+				".gif" => "image/gif",
 				".webp" => "image/webp",
 				".avif" => "image/avif",
-				_       => "application/octet-stream"
+				_ => "application/octet-stream"
 			};
 
 		public async UniTask<IAsset> UpdateImage(
@@ -859,7 +1027,7 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || index < 0) {
-				Logger.LogError($"Cannot update image #{index} of '{endpoint}/{asset}'.", tag: LogTag);
+				Logger.LogError($"Cannot update image #{index} of '{endpoint}/{asset}'.", tag: LOG_TAG);
 				return null;
 			}
 

@@ -4,7 +4,7 @@ using Cysharp.Threading.Tasks;
 namespace Nox.Assets.Editor {
 	/// <summary>
 	/// Builds the variants of one asset type. Implemented by the mod that owns the asset (avatars,
-	/// worlds, mods…): the publisher only knows how to upload, so the build itself — and everything
+	/// worlds, mods...): the publisher only knows how to upload, so the build itself — and everything
 	/// it needs — stays in the mod.
 	/// </summary>
 	public interface IAssetBuilder {
