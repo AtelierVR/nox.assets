@@ -4,24 +4,24 @@ using UnityEngine;
 
 namespace Nox.Assets.Editor {
 	/// <summary>
-	/// State notifications every publisher shares: « not connected » and « nothing selected ». They are
-	/// computed from the <see cref="AssetPublisherSource"/> (its label, its candidates, the descriptor
-	/// type), so a mod no longer needs its own notification class.
+	/// State notification every publisher shares: « nothing selected ». It is computed from the
+	/// <see cref="AssetPublisherSource"/> (its label, its candidates, the descriptor type), so a mod no
+	/// longer needs its own notification class. The session itself is reported once for every panel by
+	/// <see cref="AssetLoginNotifications"/>.
 	/// <para>
-	/// The uid is prefixed with the panel id, so several asset types (avatar, world, mod…) can show
+	/// The uid is prefixed with the panel id, so several asset types (avatar, world, mod...) can show
 	/// their own warning at the same time.
 	/// </para>
 	/// </summary>
 	public static class AssetPublisherNotifications {
-		private const string NotConnectedState = "not_connected";
-		private const string NoSelectionState  = "no_selection";
+		private const string NoSelectionState = "no_selection";
 
 		/// <summary>Updates the notifications of <paramref name="source"/> for the current state.</summary>
 		public static void Update(AssetPublisherSource source, bool loggedIn) {
 			if (source == null)
 				return;
 
-			UpdateNotConnected(source, loggedIn);
+			// The session itself is reported once, for every panel (see AssetLoginNotifications).
 			UpdateNoSelection(source, loggedIn);
 		}
 
@@ -30,23 +30,7 @@ namespace Nox.Assets.Editor {
 			if (source == null)
 				return;
 
-			AssetNotificationHelper.Remove(Uid(source, NotConnectedState));
 			AssetNotificationHelper.Remove(Uid(source, NoSelectionState));
-		}
-
-		private static void UpdateNotConnected(AssetPublisherSource source, bool loggedIn) {
-			var uid = Uid(source, NotConnectedState);
-
-			if (loggedIn) {
-				AssetNotificationHelper.Remove(uid);
-				return;
-			}
-
-			Replace(new AssetNotification(
-				uid,
-				AssetNotificationType.Warning,
-				new[] { "assets.notifications.not_connected", source.Label.ToLowerInvariant() }
-			));
 		}
 
 		private static void UpdateNoSelection(AssetPublisherSource source, bool loggedIn) {
@@ -76,7 +60,8 @@ namespace Nox.Assets.Editor {
 				candidates.Length > 0
 					? new[] { "assets.notifications.no_selection", source.Label.ToLowerInvariant() }
 					: new[] { "assets.notifications.none_found", source.Label },
-				actions
+				actions,
+				source.Panel
 			));
 		}
 
