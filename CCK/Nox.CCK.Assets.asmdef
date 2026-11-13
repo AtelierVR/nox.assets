@@ -1,5 +1,5 @@
 {
-    "name": "Nox.Assets.CCK",
+    "name": "Nox.CCK.Assets",
     "rootNamespace": "",
     "references": [
         "Nox.CCK",
