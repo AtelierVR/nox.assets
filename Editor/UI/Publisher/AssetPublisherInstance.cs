@@ -207,6 +207,7 @@ namespace Nox.Assets.Editor {
 			footer.AddToClassList("border-t");
 
 			_platforms = new PlatformPopupField { style = { flexGrow = 1 } };
+			_platforms.RegisterValueChangedCallback(evt => _source.Platforms = evt.newValue);
 			footer.Add(_platforms);
 
 			_publish = AssetLocalization.Button(() => PublishAsync().Forget(), "assets.publisher.publish");
@@ -822,6 +823,7 @@ namespace Nox.Assets.Editor {
 			_attachSection.style.display = loggedIn && hasSelection && attached == null ? DisplayStyle.Flex : DisplayStyle.None;
 			_attachedSection.style.display = loggedIn && hasSelection && attached != null ? DisplayStyle.Flex : DisplayStyle.None;
 
+			_platforms?.SetValueWithoutNotify(_source.Platforms);
 			_platforms?.SetEnabled(selection != null);
 			_publish?.SetEnabled(attached != null && AssetNotificationHelper.Allowed);
 

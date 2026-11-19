@@ -4,6 +4,7 @@ using System.Threading;
 using Cysharp.Threading.Tasks;
 using Nox.CCK.Convertors;
 using Nox.CCK.Network.Assets;
+using Nox.CCK.Utils;
 using Nox.Network.Assets;
 using UnityEngine.Events;
 
@@ -81,6 +82,12 @@ namespace Nox.Assets.Editor {
 
 		/// <summary>Release to publish; written back to the descriptor by the implementation.</summary>
 		public abstract uint Release { get; set; }
+
+		/// <summary>Platforms to build and publish; written back to the descriptor by the implementation.</summary>
+		public virtual Platform[] Platforms {
+			get => Array.Empty<Platform>();
+			set { }
+		}
 
 		/// <summary>Raised when <see cref="Attached"/> changed, so the form refreshes itself.</summary>
 		public readonly UnityEvent<IAsset> AttachedChanged = new();
