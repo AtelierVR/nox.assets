@@ -61,5 +61,22 @@ namespace Nox.Assets {
 				identifier.Server
 			);
 		}
+
+		/// <summary>
+		/// Id to put on the route and the server to call for an asset. With a local server (the one of the current
+		/// session) every asset is routed through it, and the id keeps its server only when the asset belongs to
+		/// another one. Without a session there is no proxy: the server the asset belongs to is called directly, and
+		/// it only knows the short id.
+		/// </summary>
+		/// <param name="identifier">Asset to reach.</param>
+		/// <param name="localServer">Server of the current session, or null/empty when there is none.</param>
+		public static (string Id, string Server) Optimize(this Identifier identifier, string localServer) {
+			if (string.IsNullOrEmpty(localServer))
+				return (identifier.ToShortString(false), identifier.Server);
+
+			return identifier.IsLocal(localServer)
+				? (identifier.ToShortString(false), localServer)
+				: (identifier.ToShortString(), localServer);
+		}
 	}
 }
