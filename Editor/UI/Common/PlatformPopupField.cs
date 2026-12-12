@@ -28,7 +28,7 @@ namespace Nox.Assets.Editor {
 				? AssetLocalization.Text("assets.builder.platforms.current", PlatformExtensions.CurrentPlatform.Display)
 				: string.Join(", ", Selection.Select(platform => platform.Display));
 
-			SelectionChanged += OnSelectionChanged;
+			SelectionChanged.AddListener(OnSelectionChanged);
 		}
 
 		/// <summary>Platforms offered by the picker (never <see cref="Platform.None"/>).</summary>

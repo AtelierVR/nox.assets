@@ -78,6 +78,15 @@ namespace Nox.Assets.Editor {
 
 		private bool _building;
 
+		private const int REPRINT_INTERVAL_MS = 33;
+		private float _pendingProgress;
+		private string _pendingStatus;
+		private bool _needReprint;
+		private IVisualElementScheduledItem _reprint;
+
+		private AssetNotification[] _pendingNotifications;
+		private bool _needNotifications;
+
 		public AssetBuilderInstance(IPanel panel, IWindow window, AssetBuilderSource source) {
 			_panel = panel;
 			_window = window;
@@ -95,6 +104,7 @@ namespace Nox.Assets.Editor {
 		private void OnProjectChanged() {
 			AssetLocalization.Refresh(_root);
 			OnNotificationsChanged(AssetNotificationHelper.Notifications.ToArray());
+			ApplyNotifications();
 		}
 
 		// --- IInstance ---------------------------------------------------------------------
@@ -264,6 +274,10 @@ namespace Nox.Assets.Editor {
 			buildingSheet.Add(_buildingProgress);
 			_root.Add(_buildingContainer);
 
+			_reprint = _buildingContainer.schedule.Execute(ApplyPendingReprint).Every(REPRINT_INTERVAL_MS);
+			_reprint.Pause();
+			_notifications.schedule.Execute(ApplyNotifications).Every(REPRINT_INTERVAL_MS);
+
 			_resultContainer = AssetPanelOverlay.Build(out var resultSheet);
 
 			_resultSuccess = AssetLocalization.Label("assets.builder.built");
@@ -294,6 +308,7 @@ namespace Nox.Assets.Editor {
 			_root.Add(_resultContainer);
 
 			OnNotificationsChanged(AssetNotificationHelper.Notifications.ToArray());
+			ApplyNotifications();
 			RefreshState();
 
 			LanguageManager.OnLanguageChanged.AddListener(OnLanguageChanged);
@@ -333,9 +348,23 @@ namespace Nox.Assets.Editor {
 				_build.SetEnabled(!_building && selection != null && AssetNotificationHelper.Allowed);
 		}
 
+		/// <summary>
+		/// Keeps the last list received. A scan raises one notification per element: rebuilding the whole
+		/// list on each of them is O(n²) and slows the scan down, so the rebuild waits for
+		/// <see cref="ApplyNotifications"/> (throttled by the element scheduler).
+		/// </summary>
 		private void OnNotificationsChanged(AssetNotification[] notifications) {
-			if (_notifications == null)
+			_pendingNotifications = notifications;
+			_needNotifications    = true;
+		}
+
+		private void ApplyNotifications() {
+			if (!_needNotifications || _notifications == null)
 				return;
+
+			_needNotifications = false;
+
+			var notifications = _pendingNotifications;
 
 			_notifications.Clear();
 
@@ -409,6 +438,7 @@ namespace Nox.Assets.Editor {
 			_buildingContainer.style.display = DisplayStyle.Flex;
 			_buildingProgress.value = 0;
 			_buildingStatus.text = "Building...";
+			_reprint?.Resume();
 
 			try {
 				var context = new AssetBuildContext(
@@ -417,8 +447,9 @@ namespace Nox.Assets.Editor {
 					EngineExtensions.CurrentEngine,
 					_source.Selection,
 					(progress, message) => {
-						_buildingProgress.value = Mathf.Clamp01(progress) * 100f;
-						_buildingStatus.text = message;
+						_pendingProgress = Mathf.Clamp01(progress) * 100f;
+						_pendingStatus   = message;
+						_needReprint     = true;
 					}
 				);
 
@@ -442,9 +473,29 @@ namespace Nox.Assets.Editor {
 				ShowResult(false, ex.Message);
 			} finally {
 				_building = false;
+				_reprint?.Pause();
+				ApplyPendingReprint();
 				_source.OnBuildFinished?.Invoke();
 				RefreshState();
 			}
+		}
+
+		/// <summary>
+		/// Pushes the last progress text/ratio received to the UI, at most once per
+		/// <see cref="REPRINT_INTERVAL_MS"/>. The build reports a message per scanned element; updating the
+		/// labels on each one costs a layout per message and slows the build down.
+		/// </summary>
+		private void ApplyPendingReprint() {
+			if (!_needReprint)
+				return;
+
+			_needReprint = false;
+
+			if (_buildingProgress != null)
+				_buildingProgress.value = _pendingProgress;
+
+			if (_buildingStatus != null && _pendingStatus != null)
+				_buildingStatus.text = _pendingStatus;
 		}
 
 		private void ShowResult(bool success, string details) {

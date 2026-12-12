@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.UIElements;
 
 namespace Nox.Assets.Editor {
@@ -89,7 +90,7 @@ namespace Nox.Assets.Editor {
 		}
 
 		/// <summary>Raised when a row (or <see cref="Value"/>) changed the selection, with the previous one.</summary>
-		public event Action<IReadOnlyList<T>> SelectionChanged;
+		public readonly UnityEvent<IReadOnlyList<T>> SelectionChanged = new();
 
 		/// <summary>Replaces the offered values; the current selection is untouched.</summary>
 		public void SetChoices(IEnumerable<T> choices) {
@@ -120,7 +121,7 @@ namespace Nox.Assets.Editor {
 			if (previous.SequenceEqual(_selection))
 				return;
 
-			SelectionChanged?.Invoke(previous);
+			SelectionChanged.Invoke(previous);
 		}
 
 		private void Open() {
@@ -147,7 +148,7 @@ namespace Nox.Assets.Editor {
 			RefreshSummary();
 
 			if (!previous.SequenceEqual(_selection))
-				SelectionChanged?.Invoke(previous);
+				SelectionChanged.Invoke(previous);
 		}
 
 		/// <summary>Re-reads the text of the button (selection, summary or language changed).</summary>

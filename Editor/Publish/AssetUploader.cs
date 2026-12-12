@@ -214,65 +214,99 @@ namespace Nox.Assets.Editor {
 			CancellationToken token = default
 		) {
 			var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
-			var current = file;
 			var events = assets as IAssetEventsAPI;
 			var type = request?.Endpoint.Type;
 
-			while (current?.Status != null && current.Status.Status.IsPending()) {
-				if (token.IsCancellationRequested)
-					return null;
+			var latest = file;
 
-				if (DateTime.UtcNow >= deadline) {
-					Logger.LogError($"Asset processing timed out for {assetRef}/{release?.Name}/{current.Name}.", tag: LogTag);
-					return null;
-				}
+			void OnAssetEvent(IAssetEvent e) {
+				if (e?.File == null || !string.Equals(e.Type, type, StringComparison.OrdinalIgnoreCase))
+					return;
 
-				var delay = current.RefetchAt > DateTime.UtcNow
-					? (current.RefetchAt - DateTime.UtcNow).TotalSeconds
-					: 2d;
+				if (file.Id != 0 && e.File.Id != file.Id)
+					return;
 
-				// The label under the bar carries the server's own status text (its message, or the
-				// analyzer counter). Nothing to say keeps whatever phase text is already displayed.
-				var detail = DescribeStatus(current.Status);
+				latest = e.File;
 
-				if (!string.IsNullOrEmpty(detail))
-					status?.Invoke(detail);
+				var pushed = DescribeStatus(e.File.Status);
 
-				// The status route addresses the file by its numeric id, not by its name.
-				if (current.Id == 0) {
-					Logger.LogError($"No file id available to poll the status of {assetRef}/{release?.Name}/{current.Name}.", tag: LogTag);
-					return null;
-				}
+				if (!string.IsNullOrEmpty(pushed))
+					status?.Invoke(pushed);
+			}
 
-				var wait = TimeSpan.FromSeconds(Math.Clamp(delay, 0.5d, 30d));
+			// One subscription for the whole wait: WaitFile subscribes and unsubscribes whenever the type
+			// is not watched, i.e. two websocket frames per status update.
+			var watching = events != null && !string.IsNullOrEmpty(type);
 
-				var pushed = events != null && !string.IsNullOrEmpty(type)
-					? await events.WaitFile(type, current.Id, current.Name, wait, token)
-					: null;
+			if (watching)
+				events.Watch(type);
 
-				if (pushed?.Status == null) {
-					await UniTask.Delay(wait, ignoreTimeScale: true, cancellationToken: token);
+			if (watching)
+				events.OnEvent.AddListener(OnAssetEvent);
 
-					pushed = await assets.FetchFile(
+			try {
+				while (latest?.Status != null && latest.Status.Status.IsPending()) {
+					if (token.IsCancellationRequested)
+						return null;
+
+					if (DateTime.UtcNow >= deadline) {
+						Logger.LogError($"Asset processing timed out for {assetRef}/{release?.Name}/{latest.Name}.", tag: LogTag);
+						return null;
+					}
+
+					var detail = DescribeStatus(latest.Status);
+
+					if (!string.IsNullOrEmpty(detail))
+						status?.Invoke(detail);
+
+					// The status route addresses the file by its numeric id, not by its name.
+					if (latest.Id == 0) {
+						Logger.LogError($"No file id available to poll the status of {assetRef}/{release?.Name}/{latest.Name}.", tag: LogTag);
+						return null;
+					}
+
+					var delay = latest.RefetchAt > DateTime.UtcNow
+						? (latest.RefetchAt - DateTime.UtcNow).TotalSeconds
+						: 2d;
+
+					var wait = TimeSpan.FromSeconds(Math.Clamp(delay, 0.1d, 30d));
+
+					var pushed = watching
+						? await events.WaitFile(type, latest.Id, latest.Name, wait, token)
+						: null;
+
+					if (pushed?.Status != null) {
+						latest = pushed;
+						continue;
+					}
+
+					// Nothing was pushed within the server's own hint: read the status once.
+					var fetched = await assets.FetchFile(
 						request.Server,
 						request.Endpoint,
 						assetRef,
 						release?.Id ?? 0u,
-						current.Id.ToString(),
+						latest.Id.ToString(),
 						token
 					);
 
-					if (pushed == null) {
+					if (fetched == null) {
 						Logger.LogError($"Failed to read the status of {assetRef}/{release?.Name}/{file.Name}.", tag: LogTag);
 						return null;
 					}
-				}
 
-				current = pushed;
+					latest = fetched;
+				}
+			} finally {
+				if (watching)
+					events.OnEvent.RemoveListener(OnAssetEvent);
+
+				if (watching)
+					events.Unwatch(type);
 			}
 
-			Logger.Log($"Asset processing completed: {current?.Status?.Status} ({current?.Size ?? 0} bytes).", tag: LogTag);
-			return current;
+			Logger.Log($"Asset processing completed: {latest?.Status?.Status} ({latest?.Size ?? 0} bytes).", tag: LogTag);
+			return latest;
 		}
 
 		/// <summary>

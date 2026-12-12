@@ -4,6 +4,7 @@ using System.Linq;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.UIElements;
 
 namespace Nox.Assets.Editor {
@@ -34,7 +35,7 @@ namespace Nox.Assets.Editor {
 				if (_syncing)
 					return;
 
-				SelectionChanged?.Invoke(evt.newValue);
+				SelectionChanged.Invoke(evt.newValue);
 			});
 
 			_arrow = new Button(Open) {
@@ -54,7 +55,7 @@ namespace Nox.Assets.Editor {
 		private bool _syncing;
 
 		/// <summary>Raised when the user picks another object (field or popup).</summary>
-		public event Action<UnityEngine.Object> SelectionChanged;
+		public readonly UnityEvent<UnityEngine.Object> SelectionChanged = new();
 
 		/// <summary>Objects offered by the popup, read each time it opens.</summary>
 		public Func<IEnumerable<UnityEngine.Object>> Candidates {
@@ -175,7 +176,7 @@ namespace Nox.Assets.Editor {
 				DescribeObject,
 				obj => {
 					Value = obj;
-					SelectionChanged?.Invoke(obj);
+					SelectionChanged.Invoke(obj);
 				}
 			));
 		}

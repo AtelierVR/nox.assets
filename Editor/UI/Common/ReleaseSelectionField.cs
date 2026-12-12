@@ -7,6 +7,7 @@ using Nox.Network.Assets;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.UIElements;
 
 namespace Nox.Assets.Editor {
@@ -53,10 +54,10 @@ namespace Nox.Assets.Editor {
 		}
 
 		/// <summary>Raised when the author picks a release of the list.</summary>
-		public event Action<IAssetRelease> ReleaseSelected;
+		public readonly UnityEvent<IAssetRelease> ReleaseSelected = new();
 
 		/// <summary>Raised when the author asks for a new release instead of an existing one.</summary>
-		public event Action CreateRequested;
+		public readonly UnityEvent CreateRequested = new();
 
 		private async UniTask OpenAsync() {
 			if (_opening || !enabledSelf)
@@ -144,7 +145,7 @@ namespace Nox.Assets.Editor {
 
 				var create = new Button(() => {
 					editorWindow?.Close();
-					_field.CreateRequested?.Invoke();
+					_field.CreateRequested.Invoke();
 				}) {
 					text  = AssetLocalization.Text("assets.publisher.release.create"),
 					style = { flexGrow = 0, flexShrink = 0, marginLeft = 4 }
@@ -242,7 +243,7 @@ namespace Nox.Assets.Editor {
 
 					var row = new Button(() => {
 						editorWindow?.Close();
-						_field.ReleaseSelected?.Invoke(picked);
+						_field.ReleaseSelected.Invoke(picked);
 					}) {
 						text  = text,
 						style = {

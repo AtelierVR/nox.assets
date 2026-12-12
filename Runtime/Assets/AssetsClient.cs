@@ -389,11 +389,20 @@ namespace Nox.Assets.Runtime.Assets {
 			CancellationToken token = default
 		) => FetchFile(server, endpoint, asset, release.ToString(), file, token);
 
+		public UniTask<IAssetFile[]> FetchFiles(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			string release,
+			CancellationToken token = default
+		) => FetchFiles(server, endpoint, asset, release, null, token);
+
 		public async UniTask<IAssetFile[]> FetchFiles(
 			string server,
 			AssetEndpoint endpoint,
 			string asset,
 			string release,
+			string status,
 			CancellationToken token = default
 		) {
 			if (!endpoint.IsValid || string.IsNullOrEmpty(asset) || string.IsNullOrEmpty(release)) {
@@ -403,11 +412,14 @@ namespace Nox.Assets.Runtime.Assets {
 
 			// A release never embeds its files: they are paged, so walk the pages until `total`.
 			const uint limit = 100;
-			var files = new List<IAssetFile>();
+			var files  = new List<IAssetFile>();
 			var offset = 0u;
+			var filter = string.IsNullOrEmpty(status)
+				? string.Empty
+				: $"&status={status}";
 
 			while (true) {
-				var path = AssetRoutes.Files(endpoint, asset, release) + $"?limit={limit}&offset={offset}";
+				var path = AssetRoutes.Files(endpoint, asset, release) + $"?limit={limit}&offset={offset}{filter}";
 				var page = await Get<AssetFileSearchResponse>(server, path, $"GET {path}", token);
 
 				if (page == null)
@@ -434,6 +446,15 @@ namespace Nox.Assets.Runtime.Assets {
 			uint release,
 			CancellationToken token = default
 		) => FetchFiles(server, endpoint, asset, release.ToString(), token);
+
+		public UniTask<IAssetFile[]> FetchFiles(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			uint release,
+			string status,
+			CancellationToken token = default
+		) => FetchFiles(server, endpoint, asset, release.ToString(), status, token);
 
 		public async UniTask<IAssetUploadRules> FetchRules(
 			string server,

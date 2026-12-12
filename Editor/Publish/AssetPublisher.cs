@@ -192,7 +192,10 @@ namespace Nox.Assets.Editor {
 				Report(0.77f, "Checking the upload rules...");
 
 				var rules = await AssetRules.Fetch(request.Server, request.Endpoint, token);
-				var existingFiles = await assets.FetchFiles(request.Server, request.Endpoint, assetRef, release.Id, token);
+
+				// Every status: a pending or failed variant still holds its `unique` attributes, so it
+				// has to be seen to be replaced instead of making the reservation fail.
+				var existingFiles = await assets.FetchFiles(request.Server, request.Endpoint, assetRef, release.Id, "all", token);
 
 				if (existingFiles == null)
 					Logger.LogWarning("Could not read the release files; an existing variant may not be replaced.", tag: LogTag);

@@ -74,6 +74,15 @@ namespace Nox.Assets.Editor {
 
 		private bool _publishing;
 
+		private const int REPRINT_INTERVAL_MS = 33;
+		private float _pendingProgress;
+		private string _pendingStatus;
+		private bool _needReprint;
+		private IVisualElementScheduledItem _reprint;
+
+		private AssetNotification[] _pendingNotifications;
+		private bool _needNotifications;
+
 		/// <summary>Selection the auto-attach was already attempted for (avoid retry loops).</summary>
 		private UnityEngine.Object _autoAttachTried;
 
@@ -240,6 +249,9 @@ namespace Nox.Assets.Editor {
 			progressSheet.Add(_progress);
 			_root.Add(_progressContainer);
 
+			_reprint = _progressContainer.schedule.Execute(ApplyPendingReprint).Every(REPRINT_INTERVAL_MS);
+			_reprint.Pause();
+
 			_resultContainer = AssetPanelOverlay.Build(out var resultSheet);
 
 			// The heading carries the keyword of the outcome, coloured; the message under it keeps the
@@ -290,6 +302,7 @@ namespace Nox.Assets.Editor {
 			AssetNotificationHelper.OnNotificationsChanged.AddListener(OnNotificationsChanged);
 			EditorApplication.projectChanged += OnProjectChanged;
 			OnNotificationsChanged(AssetNotificationHelper.Notifications.ToArray());
+			ApplyNotifications();
 
 			RefreshLogin();
 			RefreshSelection();
@@ -315,15 +328,28 @@ namespace Nox.Assets.Editor {
 		private void OnProjectChanged() {
 			AssetLocalization.Refresh(_root);
 			OnNotificationsChanged(AssetNotificationHelper.Notifications.ToArray());
+			ApplyNotifications();
 		}
 
+		/// <summary>
+		/// Keeps the last list received. A scan or a verification raises one notification per element:
+		/// rebuilding the whole list on each of them is O(n²) and slows the operation down, so the rebuild
+		/// waits for <see cref="ApplyNotifications"/> (throttled by the element scheduler).
+		/// </summary>
 		private void OnNotificationsChanged(AssetNotification[] notifications) {
-			if (_notifications == null)
+			_pendingNotifications = notifications;
+			_needNotifications    = true;
+		}
+
+		private void ApplyNotifications() {
+			if (!_needNotifications || _notifications == null)
 				return;
+
+			_needNotifications = false;
 
 			_notifications.Clear();
 
-			foreach (var notification in AssetNotificationHelper.Sorted(_source.Panel, notifications)) {
+			foreach (var notification in AssetNotificationHelper.Sorted(_source.Panel, _pendingNotifications)) {
 				if (notification?.Content is not { Length: > 0 })
 					continue;
 
@@ -449,8 +475,8 @@ namespace Nox.Assets.Editor {
 				Releases = query => _source.FetchReleasesAsync(query),
 				Describe = DescribeRelease
 			};
-			_releaseField.ReleaseSelected += ApplyRelease;
-			_releaseField.CreateRequested += () => CreateReleaseAsync().Forget();
+			_releaseField.ReleaseSelected.AddListener(ApplyRelease);
+			_releaseField.CreateRequested.AddListener(() => CreateReleaseAsync().Forget());
 			versionRow.Add(_releaseField);
 			release.Add(versionRow);
 
@@ -533,6 +559,7 @@ namespace Nox.Assets.Editor {
 			_notifications = new VisualElement { name = "notifications" };
 			_notificationsFoldout = Foldout("notifications", "assets.publisher.notifications", _notifications, true, 0);
 			container.Add(_notificationsFoldout);
+			_notifications.schedule.Execute(ApplyNotifications).Every(REPRINT_INTERVAL_MS);
 
 			// --- Advanced --------------------------------------------------------------------
 			// Version policies of the release: opt-in, so a release is published under the version and the
@@ -643,7 +670,7 @@ namespace Nox.Assets.Editor {
 			var field = new ChoicePopupField<AssetChannel>(ChannelName) { style = { flexGrow = 1 } };
 			field.SetChoices(Channels);
 			field.SetSelectionWithoutNotify(new[] { NormalizeChannel(_source.ReleaseChannel) });
-			field.SelectionChanged += _ => _source.ReleaseChannel = field.Value;
+			field.SelectionChanged.AddListener(_ => _source.ReleaseChannel = field.Value);
 
 			row.Add(field);
 			parent.Add(row);
@@ -1116,6 +1143,7 @@ namespace Nox.Assets.Editor {
 			_progressContainer.style.display = DisplayStyle.Flex;
 			_progress.value = 0;
 			_status.text = AssetLocalization.Text("assets.builder.preparing");
+			_reprint?.Resume();
 
 			try {
 				var result = await AssetPublisher.Publish(new AssetPublishRequest {
@@ -1138,12 +1166,15 @@ namespace Nox.Assets.Editor {
 					AutoVersion = AssetPublishSettings.Get(_source.Panel, "auto_version", false),
 					StrictVersion = AssetPublishSettings.Get(_source.Panel, "strict_version", false),
 					Progress = (progress, message) => {
-						_progress.value = Mathf.Clamp01(progress) * 100f;
-						_status.text = message;
+						_pendingProgress = Mathf.Clamp01(progress) * 100f;
+						_pendingStatus   = message;
+						_needReprint     = true;
 					},
 					Status = message => {
-						if (!string.IsNullOrEmpty(message))
-							_status.text = message;
+						if (!string.IsNullOrEmpty(message)) {
+							_pendingStatus = message;
+							_needReprint   = true;
+						}
 					},
 					OnVersionResolved = version => {
 						_source.Release = version;
@@ -1171,8 +1202,28 @@ namespace Nox.Assets.Editor {
 				ShowResult(false, AssetLocalization.Text("assets.publisher.publish_failed", ex.Message));
 			} finally {
 				_publishing = false;
+				_reprint?.Pause();
+				ApplyPendingReprint();
 				_publish.SetEnabled(_source.Attached != null && AssetNotificationHelper.Allowed);
 			}
+		}
+
+		/// <summary>
+		/// Pushes the last progress text/ratio received to the UI, at most once per
+		/// <see cref="REPRINT_INTERVAL_MS"/>. The publish reports a message per scanned element; updating the
+		/// labels on each one costs a layout per message and slows the whole operation down.
+		/// </summary>
+		private void ApplyPendingReprint() {
+			if (!_needReprint)
+				return;
+
+			_needReprint = false;
+
+			if (_progress != null)
+				_progress.value = _pendingProgress;
+
+			if (_status != null && _pendingStatus != null)
+				_status.text = _pendingStatus;
 		}
 
 		/// <summary>

@@ -47,13 +47,15 @@ namespace Nox.Assets.Editor {
 				style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap }
 			};
 
-			// The tiles are sized from the available width: re-layout whenever it changes.
+			// The tiles are sized from the available width: only their size is updated when it changes.
+			// Rebuilding them here recreated every tile (a few hundred of them) each time the panel
+			// reflowed — i.e. on every progress text change during a publish.
 			_grid.RegisterCallback<GeometryChangedEvent>(evt => {
 				if (Mathf.Abs(evt.newRect.width - _layoutWidth) < 0.5f)
 					return;
 
 				_layoutWidth = evt.newRect.width;
-				Refresh();
+				ResizeTiles();
 			});
 
 			_progress = new ProgressBar { value = 0, style = { display = DisplayStyle.None } };
@@ -260,6 +262,24 @@ namespace Nox.Assets.Editor {
 				_grid.Add(CreateTile(i, _images[i], size));
 
 			_grid.Add(CreateAddTile(size));
+		}
+
+		/// <summary>
+		/// Applies the tile size implied by the current width to the tiles that already exist: the grid
+		/// content did not change, so nothing is rebuilt.
+		/// </summary>
+		private void ResizeTiles() {
+			if (_grid.childCount == 0)
+				return;
+
+			var size = TileSize();
+
+			foreach (var tile in _grid.Children()) {
+				tile.style.width    = size;
+				tile.style.minWidth = size;
+				tile.style.maxWidth = size;
+				tile.style.height   = size;
+			}
 		}
 
 		/// <summary>
