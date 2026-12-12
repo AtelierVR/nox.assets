@@ -11,22 +11,29 @@ namespace Nox.Assets {
 	/// </summary>
 	/// <typeparam name="TModule">Module type the descriptor carries (must implement <see cref="IAssetModule"/>).</typeparam>
 	public abstract class AssetDescriptor<TModule> : MonoBehaviour, IAssetDescriptor<TModule> where TModule : IAssetModule {
+		public virtual string Kind
+			=> null;
+
 		/// <summary>Root GameObject of the descriptor (the prefab root).</summary>
 		public GameObject Anchor
 			=> gameObject;
 
 		/// <summary>Identifier the asset is published under, or <see cref="Identifier.Invalid"/>.</summary>
 		public Identifier Attached {
-			get => string.IsNullOrEmpty(_attached)
+			get => string.IsNullOrEmpty(attached)
 				? Identifier.Invalid
-				: Identifier.Parse(_attached);
-			set => _attached = value.IsValid()
-				? value.ToString()
-				: null;
+				: Identifier.Parse(attached);
+			set {
+				#if UNITY_EDITOR
+				attached = value.IsValid()
+					? value.ToString()
+					: null;
+				#endif
+			}
 		}
 
 		[SerializeField]
-		private string _attached = null;
+		private string attached = null;
 
 		/// <summary>Modules attached to the descriptor.</summary>
 		public abstract TModule[] Modules { get; set; }
@@ -56,12 +63,16 @@ namespace Nox.Assets {
 				.Distinct()
 				.OrderBy(platform => Array.IndexOf(PlatformExtensions.All, platform))
 				.ToArray();
-			set => targets = (value ?? Array.Empty<Platform>())
-				.Where(platform => platform != Platform.None)
-				.Distinct()
-				.OrderBy(platform => Array.IndexOf(PlatformExtensions.All, platform))
-				.Select(platform => platform.Key)
-				.ToArray();
+			set {
+				#if UNITY_EDITOR
+				targets = (value ?? Array.Empty<Platform>())
+					.Where(platform => platform != Platform.None)
+					.Distinct()
+					.OrderBy(platform => Array.IndexOf(PlatformExtensions.All, platform))
+					.Select(platform => platform.Key)
+					.ToArray();
+				#endif
+			}
 		}
 
 #if UNITY_EDITOR

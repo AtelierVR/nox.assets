@@ -6,13 +6,20 @@ namespace Nox.Assets {
 	/// <summary>
 	/// Common contract for every publishable asset descriptor (world, avatar, portal...).
 	/// <para>
-	/// A descriptor carries the published identity (<see cref="IPublisher.Attached"/>) and the target
-	/// platforms. The build system turns the descriptor's GameObject into a prefab AssetBundle, one
-	/// variant per target platform.
+	/// A descriptor carries the published identity (<see cref="IPublisher.Attached"/>), the kind of
+	/// asset it edits, the target platforms and the modules it owns. The build system turns the
+	/// descriptor's GameObject into a prefab AssetBundle, one variant per target platform.
+	/// </para>
+	/// <para>
+	/// <typeparamref name="TModule"/> is covariant: a descriptor of a specific module type is a
+	/// <see cref="IAssetDescriptor"/>, which is what consumers that ignore the module type hold.
 	/// </para>
 	/// </summary>
 	/// <typeparam name="TModule">The module type (must implement <see cref="IAssetModule"/>).</typeparam>
-	public interface IAssetDescriptor<TModule> : ICompilable, IPublisher where TModule : IAssetModule {
+	public interface IAssetDescriptor<out TModule> : ICompilable, IPublisher where TModule : IAssetModule {
+		/// <summary>Short name of the asset type ("world", "avatar", ...).</summary>
+		string Kind => null;
+
 		/// <summary>Root GameObject of the descriptor object (the prefab root).</summary>
 		GameObject Anchor { get; }
 
@@ -20,11 +27,11 @@ namespace Nox.Assets {
 		Platform[] Targets { get; set; }
 
 		/// <summary>Modules attached to the descriptor.</summary>
-		TModule[] Modules { get; set; }
+		TModule[] Modules { get; }
 	}
 
 	/// <summary>
-	/// Non-generic version of <see cref="IAssetDescriptor{TModule}"/> using object modules.
+	/// A publishable asset descriptor, whatever its module type.
 	/// </summary>
 	public interface IAssetDescriptor : IAssetDescriptor<IAssetModule> {
 	}
