@@ -25,18 +25,18 @@ namespace Nox.Assets.Editor {
 
 		public static void Add(AssetNotification notification) {
 			Notifications.Add(notification);
-			OnNotificationsChanged?.Invoke(Notifications.ToArray());
+			Changed();
 		}
 
 		public static void Remove(AssetNotification notification) {
 			Notifications.Remove(notification);
-			OnNotificationsChanged?.Invoke(Notifications.ToArray());
+			Changed();
 		}
 
 		public static void Remove(string uid) {
 			foreach (var notification in GetMany(uid))
 				Notifications.Remove(notification);
-			OnNotificationsChanged?.Invoke(Notifications.ToArray());
+			Changed();
 		}
 
 		public static AssetNotification Get(string uid)
@@ -69,13 +69,38 @@ namespace Nox.Assets.Editor {
 
 		public static void Clear() {
 			Notifications.Clear();
-			OnNotificationsChanged?.Invoke(Notifications.ToArray());
+			Changed();
 		}
 
 		/// <summary>Adds the notification, or replaces the one carrying the same instance.</summary>
 		public static void Set(AssetNotification notification) {
 			Notifications.Remove(notification);
 			Notifications.Add(notification);
+			Changed();
+		}
+
+		/// <summary>
+		/// Starts a batch: the panels are notified once, by <see cref="EndBatch"/>, instead of after every
+		/// entry. A scan adds one notification per element, so the per-element rebuild was O(n²) and was
+		/// what made the scan crawl.
+		/// </summary>
+		public static void BeginBatch()
+			=> _batch++;
+
+		public static void EndBatch() {
+			if (_batch > 0)
+				_batch--;
+
+			if (_batch == 0)
+				Changed();
+		}
+
+		private static int _batch;
+
+		private static void Changed() {
+			if (_batch > 0)
+				return;
+
 			OnNotificationsChanged?.Invoke(Notifications.ToArray());
 		}
 	}

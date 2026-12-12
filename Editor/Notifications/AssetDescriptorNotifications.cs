@@ -38,16 +38,28 @@ namespace Nox.Assets.Editor {
 		/// the rest of its scene).
 		/// </summary>
 		public static void Update(string kind, Func<GameObject> root, Func<GameObject, Camera[]> findCameras = null) {
-			UpdateCameras(kind, root, findCameras);
-			UpdateMissingComponents(kind, root);
-			UpdateMeshes(root);
+			AssetNotificationHelper.BeginBatch();
+
+			try {
+				UpdateCameras(kind, root, findCameras);
+				UpdateMissingComponents(kind, root);
+				UpdateMeshes(root);
+			} finally {
+				AssetNotificationHelper.EndBatch();
+			}
 		}
 
 		/// <summary>Removes the notifications of <paramref name="kind"/>, and the mesh ones that came with it.</summary>
 		public static void Clear(string kind) {
-			AssetNotificationHelper.Remove(Uid(kind, CameraState));
-			AssetNotificationHelper.Remove(Uid(kind, MissingComponentsState));
-			ClearMeshes();
+			AssetNotificationHelper.BeginBatch();
+
+			try {
+				AssetNotificationHelper.Remove(Uid(kind, CameraState));
+				AssetNotificationHelper.Remove(Uid(kind, MissingComponentsState));
+				ClearMeshes();
+			} finally {
+				AssetNotificationHelper.EndBatch();
+			}
 		}
 
 		// --- Cameras -------------------------------------------------------------------------
