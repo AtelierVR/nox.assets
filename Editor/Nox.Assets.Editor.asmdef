@@ -9,8 +9,7 @@
         "Nox.CCK.Network",
         "Nox.Assets",
         "Nox.Editor.Panel",
-        "Nox.Users"
-    ],
+        "Nox.Users"],
     "includePlatforms": [
         "Editor"
     ],

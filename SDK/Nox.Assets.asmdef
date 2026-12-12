@@ -4,8 +4,7 @@
     "references": [
         "Nox.CCK",
         "UniTask",
-        "Nox.Network"
-    ],
+        "Nox.Network"],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,
