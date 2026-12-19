@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using Nox.CCK.Utils;
 using Nox.Network.Assets;
 using UnityEngine.Events;
 
@@ -22,6 +23,7 @@ namespace Nox.Assets {
 		string Type { get; }
 		uint Id { get; }
 		string Name { get; }
+		Identifier Identifier { get; }
 		IAsset Asset { get; }
 		IAssetRelease Release { get; }
 		IAssetFile File { get; }

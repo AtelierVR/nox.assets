@@ -4,6 +4,7 @@ using System.Threading;
 using Cysharp.Threading.Tasks;
 using Newtonsoft.Json;
 using Nox.CCK.Network.Assets;
+using Nox.CCK.Utils;
 using Nox.Network.Assets;
 using Nox.Servers;
 using UnityEngine.Events;
@@ -26,6 +27,7 @@ namespace Nox.Assets.Runtime.Events {
 		};
 
 		private readonly Func<IServerEventsAPI> _resolve;
+		private readonly Action<IAssetEvent> _emit;
 		private readonly object _gate = new();
 		private readonly Dictionary<string, int> _watched = new(StringComparer.OrdinalIgnoreCase);
 		private readonly HashSet<string> _bound = new(StringComparer.OrdinalIgnoreCase);
@@ -34,8 +36,9 @@ namespace Nox.Assets.Runtime.Events {
 
 		public UnityEvent<IAssetEvent> OnEvent { get; } = new UnityEvent<IAssetEvent>();
 
-		public AssetEvents(Func<IServerEventsAPI> resolve) {
+		public AssetEvents(Func<IServerEventsAPI> resolve, Action<IAssetEvent> emit = null) {
 			_resolve = resolve;
+			_emit = emit;
 			_changedHandler = OnChanged;
 		}
 
@@ -291,6 +294,7 @@ namespace Nox.Assets.Runtime.Events {
 
 		private void Publish(AssetEvent e) {
 			try {
+				_emit?.Invoke(e);
 				OnEvent.Invoke(e);
 			} catch (Exception ex) {
 				Logger.LogError(ex, tag: LOG_TAG);
@@ -321,6 +325,9 @@ namespace Nox.Assets.Runtime.Events {
 		public string Type { get; }
 		public uint Id { get; }
 		public string Name { get; }
+
+		public Identifier Identifier
+			=> Asset?.Identifier ?? new Identifier(null, Id);
 
 		public IAsset Asset { get; set; }
 		public IAssetRelease Release { get; set; }

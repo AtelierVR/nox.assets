@@ -37,7 +37,8 @@ namespace Nox.Assets.Runtime.Assets {
 			=> _events ??= new AssetEvents(
 				() => _core?.ModAPI
 					.GetMod("servers")
-					?.GetInstance<IServerEventsAPI>()
+					?.GetInstance<IServerEventsAPI>(),
+				e => _core?.EventAPI?.Emit("asset_changed", e)
 			);
 
 		public UnityEvent<IAssetEvent> OnEvent
