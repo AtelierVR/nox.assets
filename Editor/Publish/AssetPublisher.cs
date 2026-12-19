@@ -97,19 +97,23 @@ namespace Nox.Assets.Editor {
 				// --- Version policy: a release is named after the version it publishes ----------
 				Report(0.1f, "Checking existing releases...");
 
-				var version = request.Release;
+				var version    = request.Release;
+				var reference = string.IsNullOrWhiteSpace(request.ReleaseName)
+					? version.ToString()
+					: request.ReleaseName.Trim();
 
-				var release = await FetchRelease(assets, request, assetRef, version, token);
+				var release = await FetchRelease(assets, request, assetRef, reference, token);
 
 				var autoVersion = request.AutoVersion ?? Config.Load().Get("sdk.auto_version", true);
 				var strict = request.StrictVersion ?? Config.Load().Get("sdk.strict_version", true);
 
-				if (release != null && autoVersion) {
+				if (release != null && autoVersion && string.IsNullOrWhiteSpace(request.ReleaseName)) {
 					var previous = version;
 
 					while (release != null) {
 						version++;
-						release = await FetchRelease(assets, request, assetRef, version, token);
+						reference = version.ToString();
+						release = await FetchRelease(assets, request, assetRef, reference, token);
 					}
 
 					request.OnVersionResolved?.Invoke(version);
@@ -119,7 +123,7 @@ namespace Nox.Assets.Editor {
 				} else if (release != null && strict) {
 					// Strict mode without auto-increment: block the upload.
 					return Fail(
-						$"Asset release {version} already exists.\n\nPlease increment the release number, enable "
+						$"Asset release {reference} already exists.\n\nPlease increment the release number, enable "
 						+ "'Auto increment version', or disable 'Strict version checking' to overwrite."
 					);
 				}
@@ -163,9 +167,7 @@ namespace Nox.Assets.Editor {
 				if (release == null) {
 					var body = new AssetReleaseRequest {
 						// The name is the slug the files are addressed with: the one the author typed, else the version.
-						Name = string.IsNullOrWhiteSpace(request.ReleaseName)
-							? version.ToString()
-							: request.ReleaseName.Trim(),
+						Name = reference,
 						Channel = request.Channel,
 						Changelog = string.IsNullOrWhiteSpace(request.ReleaseNote)
 							? null
@@ -184,7 +186,7 @@ namespace Nox.Assets.Editor {
 				}
 
 				if (release == null)
-					return Fail($"Failed to create release {version}.");
+					return Fail($"Failed to create release {reference}.");
 
 				// The instance declares, per asset type, the attributes every file must carry
 				// (`required`) and the combinations that must stay unique within a release (`unique`).
@@ -254,18 +256,18 @@ namespace Nox.Assets.Editor {
 			}
 		}
 
-		/// <summary>Release <paramref name="release"/> of the asset, or <c>null</c> when it does not exist yet.</summary>
+		/// <summary>Release <paramref name="reference"/> of the asset (slug or numeric id), or <c>null</c> when it does not exist yet.</summary>
 		public static async UniTask<IAssetRelease> FetchRelease(
 			IAssetsAPI assets,
 			AssetPublishRequest request,
 			string assetRef,
-			uint release,
+			string reference,
 			CancellationToken token = default
 		) => await assets.FetchRelease(
 			request.Server,
 			request.Endpoint,
 			assetRef,
-			release,
+			reference,
 			false,
 			token
 		);
