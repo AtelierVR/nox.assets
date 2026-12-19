@@ -8,6 +8,7 @@
         "Nox.Network",
         "Nox.CCK.Network",
         "Nox.Assets",
+        "Nox.CCK.Assets",
         "Nox.Editor.Panel",
         "Nox.Users"],
     "includePlatforms": [

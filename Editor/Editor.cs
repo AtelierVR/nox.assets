@@ -42,11 +42,13 @@ namespace Nox.Assets.Editor {
 
 			// Session state of every asset panel (info when logged in, warning when not).
 			AssetLoginNotifications.Initialize(api);
+			AssetPlayModeLaunch.Initialize(api);
 
 			Logger.LogDebug("Asset editor helpers ready.", tag: LogTag);
 		}
 
 		public void OnPreDisposeEditor() {
+			AssetPlayModeLaunch.Dispose();
 			AssetLoginNotifications.Dispose();
 
 			Instance = null;
