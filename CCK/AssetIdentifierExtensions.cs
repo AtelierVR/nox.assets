@@ -14,6 +14,9 @@ namespace Nox.Assets {
 		/// <summary>Query key used to pin a release (<c>?v=3</c>).</summary>
 		public const string RELEASE_QUERY = "v";
 
+		/// <summary>Query key of the cached bundle hash (<c>?h=sha256-...</c>).</summary>
+		public const string HASH_QUERY = "h";
+
 		/// <summary>Version of an identifier that does not pin a release: the preferred one is used.</summary>
 		public const uint DEFAULT_VERSION = uint.MinValue;
 
@@ -53,6 +56,33 @@ namespace Nox.Assets {
 				query.Remove(RELEASE_QUERY);
 			else
 				query[RELEASE_QUERY] = new[] { release.ToString() };
+
+			return new Identifier(
+				identifier.Type,
+				identifier.Id ?? 0u,
+				query,
+				identifier.Server
+			);
+		}
+
+		/// <summary>Bundle hash cached for the identifier, or <c>null</c> when it carries none.</summary>
+		public static string GetHash(this Identifier identifier)
+			=> identifier.IsValid()
+				&& identifier.Query.TryGetValue(HASH_QUERY, out var value)
+				&& value is { Length: > 0 }
+					? value[0]
+					: null;
+
+		/// <summary>
+		/// Same identifier with its cached bundle hash set; a null or empty hash removes the query.
+		/// </summary>
+		public static Identifier WithHash(this Identifier identifier, string hash) {
+			var query = new Dictionary<string, string[]>(identifier.Query ?? new Dictionary<string, string[]>());
+
+			if (string.IsNullOrEmpty(hash))
+				query.Remove(HASH_QUERY);
+			else
+				query[HASH_QUERY] = new[] { hash };
 
 			return new Identifier(
 				identifier.Type,
